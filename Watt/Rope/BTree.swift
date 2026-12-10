@@ -1425,6 +1425,7 @@ extension BTreeNodeProtocol {
                 }
 
                 if !mutatePair(max(0, pos - offset), &mutated[mutated.count - 1], &next) {
+                    mutated.append(next)
                     mutated.append(contentsOf: n.children)
                     more = false
                     break
