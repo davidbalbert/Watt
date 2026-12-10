@@ -1050,4 +1050,39 @@ final class HeightsTests: XCTestCase {
         XCTAssertEqual(heights.root.children[1].count, 640)
         XCTAssertEqual(heights.root.children[2].count, 640)
     }
+
+    func lineEnds(_ h: Heights) -> [Int] {
+        var ends: [Int] = []
+        func walk(_ n: BTreeNode<HeightsSummary>, _ offset: Int) {
+            if n.isLeaf {
+                ends.append(contentsOf: n.leaf.positions.map { offset + $0 })
+                return
+            }
+            var offset = offset
+            for c in n.children {
+                walk(c, offset)
+                offset += c.count
+            }
+        }
+        walk(h.root, 0)
+        return ends
+    }
+
+    func testSlicingDoesntChangeOriginal() {
+        var hb = HeightsBuilder()
+        for i in 0..<5_000 {
+            hb.addLine(withBaseCount: 10 + i % 7, height: 14)
+        }
+        let h = hb.build()
+        let ends = lineEnds(h)
+
+        var x = 1
+        while x < h.root.count {
+            let sliced = Heights(h.root, slicedBy: 0..<x)
+            XCTAssertEqual(sliced.root.count, x)
+            XCTAssertEqual(lineEnds(h), ends, "slicing 0..<\(x)")
+            XCTAssertEqual(h.root.count, ends.last)
+            x += 97
+        }
+    }
 }

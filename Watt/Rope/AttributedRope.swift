@@ -566,12 +566,10 @@ extension AttributedSubrope {
         var sb = SpansBuilder<AttributedRope.Attributes>(totalCount: range.count)
         sb.add(attributes, covering: range)
 
-        var new = sb.build()
-
         var dup = base.spans
         var b = BTreeBuilder<Spans<AttributedRope.Attributes>>()
         b.push(&dup.root, slicedBy: 0..<range.lowerBound)
-        b.push(&new.root)
+        b.push(sb.build().root)
         b.push(&dup.root, slicedBy: range.upperBound..<dup.upperBound)
 
         base.spans = b.build()
@@ -599,7 +597,7 @@ extension AttributedSubrope {
         var sb = SpansBuilder<AttributedRope.Attributes>(totalCount: newIntRange.count)
         sb.add(attributes, covering: newIntRange)
 
-        var new = newSpans.merging(sb.build()) { a, b in
+        let new = newSpans.merging(sb.build()) { a, b in
             if let a, let b {
                 return a.merging(b, mergePolicy: mergePolicy)
             } else {
@@ -610,7 +608,7 @@ extension AttributedSubrope {
         var dup = base.spans
         var b = BTreeBuilder<Spans<AttributedRope.Attributes>>()
         b.push(&dup.root, slicedBy: 0..<intRange.lowerBound)
-        b.push(&new.root)
+        b.push((consume new).root)
         b.push(&dup.root, slicedBy: intRange.upperBound..<dup.upperBound)
 
         base.spans = b.build()
@@ -670,7 +668,7 @@ extension AttributedSubrope {
 // MARK: - Attribute transformation
 
 extension AttributedRope {
-    struct AttributeTransformer<T> where T: AttributedRopeKey {
+    struct AttributeTransformer<T>: ~Copyable where T: AttributedRopeKey {
         let run: Runs.Run
         var builder: SpansBuilder<Attributes>
 
@@ -792,11 +790,10 @@ extension AttributedRope {
         let replacementRange = Range(unvalidatedRange: roundedRange)
 
         var dup = spans
-        var new = s.spans
 
         var b = BTreeBuilder<Spans<AttributedRope.Attributes>>()
         b.push(&dup.root, slicedBy: 0..<replacementRange.lowerBound)
-        b.push(&new.root)
+        b.push(s.spans.root)
         b.push(&dup.root, slicedBy: replacementRange.upperBound..<spans.upperBound)
 
         self.spans = b.build()
@@ -996,7 +993,7 @@ fileprivate func attributes(forReplacementRange range: Range<AttributedRope.Inde
 // MARK: - Builder
 
 extension AttributedRope {
-    struct Builder {
+    struct Builder: ~Copyable {
         var rb: RopeBuilder
         var sb: BTreeBuilder<Spans<Attributes>>
 
@@ -1139,9 +1136,14 @@ extension AttributedRope {
     init(_ attrString: NSAttributedString, merging attributes: AttributedRope.Attributes = .init()) {
         let text = Rope(attrString.string)
 
-        var b = SpansBuilder<Attributes>(totalCount: text.utf8.count)
+        var runs: [(Attributes, Range<Int>)] = []
         attrString.enumerateAttributes(in: NSRange(location: 0, length: attrString.length), options: []) { attrs, range, _ in
-            b.add(Attributes(attrs).merging(attributes), covering: Range(unvalidatedRange: Range(range, in: text)!))
+            runs.append((Attributes(attrs).merging(attributes), Range(unvalidatedRange: Range(range, in: text)!)))
+        }
+
+        var b = SpansBuilder<Attributes>(totalCount: text.utf8.count)
+        for (attrs, range) in runs {
+            b.add(attrs, covering: range)
         }
 
         self.text = text
