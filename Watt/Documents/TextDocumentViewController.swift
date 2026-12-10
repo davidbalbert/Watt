@@ -9,6 +9,7 @@ import Cocoa
 
 class TextDocumentViewController: DocumentViewController {
     var buffer: Buffer
+    private var appearanceObservation: NSKeyValueObservation?
     
     init(buffer: Buffer) {
         self.buffer = buffer
@@ -25,8 +26,14 @@ class TextDocumentViewController: DocumentViewController {
         let textView = scrollView.documentView as! TextView
         textView.buffer = buffer
         textView.textContainerInset = NSEdgeInsets(top: 5, left: 0, bottom: 5, right: 0)
-        textView.theme = try! Theme(name: "Default (Light)", withExtension: "xccolortheme")
-
         view = scrollView
+        appearanceObservation = textView.observe(\.effectiveAppearance, options: [.initial, .new]) { [weak self] textView, _ in
+            MainActor.assumeIsolated {
+                let dark = textView.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+                textView.theme = try! Theme(name: dark ? "Default (Dark)" : "Default (Light)", withExtension: "xccolortheme")
+                guard let self, let editor = self.editor else { return }
+                for pane in editor.panes.values where pane.documentViewController === self { pane.refresh() }
+            }
+        }
     }
 }

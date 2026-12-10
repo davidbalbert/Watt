@@ -17,6 +17,24 @@ enum DocumentStorage {
 class Document: BaseDocument {
     var storage: DocumentStorage?
     var documentViewControllers: [DocumentViewController] = []
+    // Shared by window snapshots so an untitled document split across windows
+    // restores as one buffer, rather than several independent copies.
+    var editorRestorationID = UUID()
+
+    override var autosavedContentsFileURL: URL? {
+        didSet {
+            if let oldValue, oldValue != autosavedContentsFileURL {
+                DocumentController.autosavedDocumentIDs.removeValue(forKey: oldValue.path)
+            }
+            if let url = autosavedContentsFileURL {
+                if let value = DocumentController.autosavedDocumentIDs[url.path], let id = UUID(uuidString: value) {
+                    editorRestorationID = id
+                } else {
+                    DocumentController.autosavedDocumentIDs[url.path] = editorRestorationID.uuidString
+                }
+            }
+        }
+    }
 
     override class func canConcurrentlyReadDocuments(ofType typeName: String) -> Bool {
         true
@@ -24,6 +42,20 @@ class Document: BaseDocument {
 
     override class var autosavesInPlace: Bool {
         true
+    }
+
+    // NSDocument updates its window controllers, but does not emit KVO for
+    // this computed property. Background tabs need the same edited-state changes.
+    override func updateChangeCount(_ change: NSDocument.ChangeType) {
+        willChangeValue(forKey: #keyPath(isDocumentEdited))
+        super.updateChangeCount(change)
+        didChangeValue(forKey: #keyPath(isDocumentEdited))
+    }
+
+    override func updateChangeCount(withToken token: Any, for saveOperation: NSDocument.SaveOperationType) {
+        willChangeValue(forKey: #keyPath(isDocumentEdited))
+        super.updateChangeCount(withToken: token, for: saveOperation)
+        didChangeValue(forKey: #keyPath(isDocumentEdited))
     }
 
     // TODO: support asyncronous saving
@@ -137,14 +169,18 @@ class Document: BaseDocument {
     }
 
     override func makeWindowControllers() {
-        switch storage! {
-        case let .text(buffer):
-            let windowController = TextDocumentWindowController(buffer: buffer)
-            addWindowController(windowController)
-        case let .generic(url):
-            let windowController = GenericDocumentWindowController(url: url)
-            addWindowController(windowController)
-        }
+        addWindowController(EditorWindowController())
+    }
+
+    override func restoreWindow(withIdentifier identifier: NSUserInterfaceItemIdentifier, state: NSCoder, completionHandler: @escaping (NSWindow?, Error?) -> Void) {
+        // NSDocument's default reuses its only window even for a different ID.
+        // A document can be the focused tab of several independent editor windows.
+        let controller = windowControllers.first(where: { $0.isWindowLoaded && $0.window?.identifier == identifier })
+            ?? windowControllers.first(where: { !$0.isWindowLoaded })
+            ?? EditorWindowController()
+        if controller.document !== self { addWindowController(controller) }
+        controller.window?.identifier = identifier
+        completionHandler(controller.window, nil)
     }
 
     func makeDocumentViewController() -> DocumentViewController {
@@ -177,7 +213,11 @@ class Document: BaseDocument {
 
     override func shouldCloseWindowController(_ windowController: NSWindowController, delegate: Any?, shouldClose shouldCloseSelector: Selector?, contextInfo: UnsafeMutableRawPointer?) {
         Logger.documentLog.debug("Document.shouldCloseWindowController")
-        super.shouldCloseWindowController(windowController, delegate: delegate, shouldClose: shouldCloseSelector, contextInfo: contextInfo)
+        if let windowController = windowController as? EditorWindowController {
+            windowController.shouldClose(delegate: delegate, selector: shouldCloseSelector, context: contextInfo)
+        } else {
+            super.shouldCloseWindowController(windowController, delegate: delegate, shouldClose: shouldCloseSelector, contextInfo: contextInfo)
+        }
     }
 
     func shouldCloseDocumentViewController(_ viewController: DocumentViewController) async -> Bool {
@@ -274,17 +314,12 @@ class Document: BaseDocument {
     }
 
     override func close() {
-        var didCloseTab = false
         for vc in documentViewControllers {
-            removeDocumentViewController(vc)
-            if let wc = vc.view.window?.windowController as? WorkspaceWindowController {
-                wc.closeDocumentViewController(vc)
-                didCloseTab = true
+            if let editor = vc.editor, let tab = editor.tabs.first(where: { $0.controller === vc }) {
+                editor.remove(tab)
+            } else {
+                removeDocumentViewController(vc)
             }
-        }
-
-        if didCloseTab {
-            (DocumentController.shared as! DocumentController).skipNoteNextRecentDocument = true
         }
 
         // Closes all of the document's windows and removes the document from its document controller.
