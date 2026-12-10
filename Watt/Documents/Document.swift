@@ -26,11 +26,9 @@ class Document: BaseDocument {
         true
     }
 
-    // TODO: support asyncronous saving
-    // When we do this, make sure to look at performActivity(withSynchronousWaiting:using:).
-    // See https://download.developer.apple.com/videos/wwdc_2011__hd/session_107__autosave_and_versions_in_mac_os_x_10.7_lion.m4v
+    // See write(to:ofType:) and https://download.developer.apple.com/videos/wwdc_2011__hd/session_107__autosave_and_versions_in_mac_os_x_10.7_lion.m4v
     override func canAsynchronouslyWrite(to url: URL, ofType typeName: String, for saveOperation: NSDocument.SaveOperationType) -> Bool {
-        false
+        true
     }
 
     convenience init(type typeName: String) throws {
@@ -125,16 +123,22 @@ class Document: BaseDocument {
         }
     }
 
-    // Once we enable asyncronous writing, this will probably have to change from assumeIsolated
-    // to unsafeIgnoreActorIsolation.
+    // Because canAsynchronouslyWrite(to:ofType:for:) returns true, NSDocument usually calls this on a
+    // background thread.
     override nonisolated func write(to url: URL, ofType typeName: String) throws {
-        try MainActor.assumeIsolated {
-            switch storage! {
-            case let .text(buffer):
-                try buffer.data.write(to: url, options: .atomic)
-            case .generic:
-                break
+        let text = unsafe MainActor.unsafeIgnoreActorIsolation {
+            if case let .text(buffer) = storage! {
+                buffer.text
+            } else {
+                nil as Rope?
             }
+        }
+
+        // After this line, use self only to call thread-safe NSDocument methods.
+        unblockUserInteraction()
+
+        if let text {
+            try Data(text).write(to: url, options: .atomic)
         }
     }
 
@@ -214,12 +218,8 @@ class Document: BaseDocument {
 
     override nonisolated func presentedItemDidChange() {
         Task { @MainActor in
-            // Very much not sure that my logic here is right. performActivity(withSyncronousWaiting:using:) is only
-            // relavant and when we start supporting asyncronous writing, and given that we're making sure that all file
-            // accesses happen on the main thread (by hopping back at the top of presentedItemDidChange()), I'm pretty
-            // sure performAsyncronousFileAccess(_:) isn't needed either.
-            //
-            // That said, this is hopefully a decent blueprint for getting started with asyncronous file writing.
+            // performActivity(withSynchronousWaiting:using:) and performAsynchronousFileAccess(_:) make the reload
+            // wait for the document's other activities and file accesses, like an async save.
             performActivity(withSynchronousWaiting: false) { [self] activityDone in
                 performAsynchronousFileAccess { [self] fileDone in
                     defer { fileDone() }
