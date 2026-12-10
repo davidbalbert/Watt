@@ -667,7 +667,7 @@ extension SpansSlice {
     }
 }
 
-struct SpansBuilder<T> {
+struct SpansBuilder<T>: ~Copyable {
     var b: BTreeBuilder<Spans<T>>
     var leaf: SpansLeaf<T>
     var offsetOfLeaf: Int

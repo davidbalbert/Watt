@@ -188,19 +188,34 @@ protocol BTreeMetric<Summary> {
 
 // MARK: - Nodes
 
-protocol BTreeNodeProtocol<Summary> {
-    associatedtype Summary where Summary: BTreeSummary
-    typealias Storage = BTreeNode<Summary>.Storage
+struct BTreeNode<Summary> where Summary: BTreeSummary {
     typealias Leaf = Summary.Leaf
 
-    var storage: Storage { get set }
-    mutating func isUnique() -> Bool
-    mutating func ensureUnique()
+    static var minChild: Int { 4 }
+    static var maxChild: Int { 8 }
+
+    // A read-only handle to a node's contents. Indices use handles to identify and
+    // read nodes without retaining the tree.
+    typealias ContentsRef = Cow<Contents>.Box
+
+    private var contents: Cow<Contents>
+
+    var contentsRef: ContentsRef {
+        contents.box
+    }
+
+    init(sharing contentsRef: ContentsRef) {
+        contents = Cow(sharing: contentsRef)
+    }
+
+    mutating func isUnique() -> Bool {
+        contents.isUnique()
+    }
 }
 
-extension BTreeNodeProtocol {
+extension BTreeNode {
     var height: Int {
-        storage.height
+        contents.value.height
     }
 
     var isLeaf: Bool {
@@ -208,11 +223,11 @@ extension BTreeNodeProtocol {
     }
 
     var count: Int {
-        storage.count
+        contents.value.count
     }
 
     var leafCount: Int {
-        storage.leafCount
+        contents.value.leafCount
     }
 
     var isEmpty: Bool {
@@ -220,40 +235,28 @@ extension BTreeNodeProtocol {
     }
 
     var children: [BTreeNode<Summary>] {
-        _read {
-            guard !isLeaf else { fatalError("children called on a leaf node") }
-            yield storage.children
-        }
-
-        _modify {
-            guard !isLeaf else { fatalError("children called on a leaf node") }
-            yield &storage.children
-        }
+        guard !isLeaf else { fatalError("children called on a leaf node") }
+        return contents.value.children
     }
 
     var leaf: Leaf {
         _read {
             guard isLeaf else { fatalError("leaf called on a non-leaf node") }
-            yield storage.leaf
-        }
-
-        _modify {
-            guard isLeaf else { fatalError("leaf called on a non-leaf node") }
-            yield &storage.leaf
+            yield contents.value.leaf
         }
     }
 
     var summary: Summary {
-        storage.summary
+        contents.value.summary
     }
 
     var mutationCount: Int {
-        storage.mutationCount
+        contents.value.mutationCount
     }
 
 #if DEBUG
     var copyCount: Int {
-        storage.copyCount
+        contents.value.copyCount
     }
 #endif
 
@@ -278,30 +281,12 @@ extension BTreeNodeProtocol {
     }
 }
 
-struct BTreeNode<Summary>: BTreeNodeProtocol where Summary: BTreeSummary {
-    static var minChild: Int { 4 }
-    static var maxChild: Int { 8 }
-
-    var storage: Storage
-
-    mutating func isUnique() -> Bool {
-        isKnownUniquelyReferenced(&storage)
-    }
-
-    mutating func ensureUnique() {
-        if !isKnownUniquelyReferenced(&storage) {
-            storage = storage.copy()
-        }
-    }
-}
-
 extension BTreeNode {
-    final class Storage {
+    struct Contents {
         var height: Int
         var count: Int // in base units
         var leafCount: Int
 
-        // TODO: maybe make these optional?
         // children and leaf are mutually exclusive
         var children: [BTreeNode]
         var leaf: Leaf
@@ -313,10 +298,6 @@ extension BTreeNode {
         var copyCount: Int = 0
 #endif
 
-        convenience init() {
-            self.init(leaf: Leaf.zero)
-        }
-
         init(leaf: Leaf) {
             self.height = 0
             self.count = leaf.count
@@ -327,9 +308,18 @@ extension BTreeNode {
         }
 
         init<S>(children: S) where S: Sequence<BTreeNode<Summary>> {
-            let children = Array(children)
+            self.height = 0
+            self.count = 0
+            self.leafCount = 0
+            self.children = Array(children)
+            self.leaf = .zero
+            self.summary = .zero
+            updateNonLeafMetadata()
+        }
 
+        fileprivate mutating func updateNonLeafMetadata() {
             assert(1 <= children.count && children.count <= BTreeNode<Summary>.maxChild)
+
             let height = children[0].height + 1
             var count = 0
             var leafCount = 0
@@ -346,58 +336,28 @@ extension BTreeNode {
             self.height = height
             self.count = count
             self.leafCount = leafCount
-            self.children = children
-            self.leaf = .zero
             self.summary = summary
-        }
-
-        init(copying storage: Storage) {
-            self.height = storage.height
-            self.mutationCount = storage.mutationCount
-            self.count = storage.count
-            self.leafCount = storage.leafCount
-            self.children = storage.children
-            self.leaf = storage.leaf
-            self.summary = storage.summary
-
-#if DEBUG
-            self.copyCount = storage.copyCount + 1
-#endif
-        }
-
-        func copy() -> Storage {
-            // All properties are value types, so it's sufficient
-            // to just create a new Storage instance.
-            return Storage(copying: self)
         }
     }
 }
 
 extension BTreeNode {
     init() {
-        self.init(storage: Storage())
+        self.init(leaf: .zero)
     }
 
     init(leaf: Leaf) {
-        self.init(storage: Storage(leaf: leaf))
+        contents = Cow(Contents(leaf: leaf))
     }
 
     init<S>(children: S) where S: Sequence<BTreeNode<Summary>> {
-        self.init(storage: Storage(children: children))
-    }
-
-    fileprivate init<N>(_ n: N) where N: BTreeNodeProtocol<Summary> {
-        self.init(storage: n.storage)
-    }
-
-    fileprivate init<N>(copying n: N) where N: BTreeNodeProtocol<Summary> {
-        self.init(storage: n.storage.copy())
+        contents = Cow(Contents(children: children))
     }
 }
 
 extension BTreeNode: Equatable {
     static func == (lhs: BTreeNode<Summary>, rhs: BTreeNode<Summary>) -> Bool {
-        lhs.storage === rhs.storage
+        lhs.contentsRef === rhs.contentsRef
     }
 }
 
@@ -510,24 +470,33 @@ extension BTreeNode {
         // count is equal to the root's mutation count. If both of those
         // are true, we're guaranteed that the path is valid, so we can
         // unowned instead of weak references for the nodes.
-        unowned var storage: BTreeNode<Summary>.Storage
+        unowned var contentsRef: BTreeNode<Summary>.ContentsRef
         var slot: Int // child index
 
+        var node: BTreeNode {
+            BTreeNode(sharing: contentsRef)
+        }
+
         var child: BTreeNode {
-            storage.children[slot]
+            node.children[slot]
         }
     }
 
     struct Index {
-        weak var rootStorage: Storage?
+        private weak var rootContentsRef: ContentsRef?
         let mutationCount: Int
 
         var position: Int
 
         var path: [PathElement]
 
-        unowned var leafStorage: BTreeNode<Summary>.Storage? // Present unless the index is invalid.
-        var leaf: Leaf? { leafStorage?.leaf }
+        private unowned var leafContentsRef: ContentsRef? // Present unless the index is invalid.
+        var leaf: Leaf? { leafContentsRef.map { BTreeNode(sharing: $0).leaf } }
+
+        // See PathElement.node.
+        var root: BTreeNode {
+            BTreeNode(sharing: rootContentsRef!)
+        }
 
         var offsetOfLeaf: Int // Position of the first element of the leaf in base units. -1 if we're invalid.
 
@@ -538,17 +507,17 @@ extension BTreeNode {
         }
 
         var atEnd: Bool {
-            position == rootStorage!.count
+            position == root.count
         }
 
-        init<N>(offsetBy offset: Int, in root: N) where N: BTreeNodeProtocol<Summary> {
+        init(offsetBy offset: Int, in root: BTreeNode) {
             precondition(offset >= 0 && offset <= root.count, "Index out of bounds")
 
-            self.rootStorage = root.storage
+            self.rootContentsRef = root.contentsRef
             self.mutationCount = root.mutationCount
             self.position = offset
             self.path = []
-            self.leafStorage = nil
+            self.leafContentsRef = nil
             self.offsetOfLeaf = -1
 
             path.reserveCapacity(root.height)
@@ -556,17 +525,17 @@ extension BTreeNode {
             descend()
         }
 
-        init<N>(startOf root: N) where N: BTreeNodeProtocol<Summary>  {
+        init(startOf root: BTreeNode) {
             self.init(offsetBy: 0, in: root)
         }
 
-        init<N>(endOf root: N) where N: BTreeNodeProtocol<Summary> {
+        init(endOf root: BTreeNode) {
             self.init(offsetBy: root.count, in: root)
         }
 
         mutating func descend() {
             path = []
-            var node = BTreeNode<Summary>(storage: rootStorage!) // assume we have a root
+            var node = BTreeNode<Summary>(sharing: rootContentsRef!) // assume we have a root
             var offset = 0
             while !node.isLeaf {
                 var slot = 0
@@ -577,16 +546,16 @@ extension BTreeNode {
                     offset += child.count
                     slot += 1
                 }
-                path.append(PathElement(storage: node.storage, slot: slot))
+                path.append(PathElement(contentsRef: node.contentsRef, slot: slot))
                 node = node.children[slot]
             }
 
-            self.leafStorage = node.storage
+            self.leafContentsRef = node.contentsRef
             self.offsetOfLeaf = offset
         }
 
         func isBoundary<M>(using metric: M, edge: BTreeMetricEdge) -> Bool where M: BTreeMetric<Summary> {
-            assert(rootStorage != nil)
+            assert(rootContentsRef != nil)
 
             guard let leaf else {
                 return false
@@ -598,11 +567,11 @@ extension BTreeNode {
 
             switch edge {
             case .leading:
-                if position == rootStorage!.count {
+                if position == root.count {
                     return true
                 } else {
                     // The only index with offsetInLeaf == leaf.count is endIndex, where
-                    // position == rootStorage!.count, which we've already handled above.
+                    // position == root.count, which we've already handled above.
                     assert(offsetInLeaf < leaf.count)
                     return metric.isBoundary(offsetInLeaf, in: leaf, edge: .leading)
                 }
@@ -619,14 +588,14 @@ extension BTreeNode {
         }
 
         mutating func set(_ position: Int) {
-            precondition(position >= 0 && position <= rootStorage!.count, "Index out of bounds")
+            precondition(position >= 0 && position <= root.count, "Index out of bounds")
 
             self.position = position
 
             if let leaf {
                 let leafEnd = offsetOfLeaf + leaf.count
 
-                if position >= offsetOfLeaf && (position < leafEnd || position == leafEnd && position == rootStorage!.count) {
+                if position >= offsetOfLeaf && (position < leafEnd || position == leafEnd && position == root.count) {
                     // We're still in the same leaf. No need to descend.
                     return
                 }
@@ -637,7 +606,7 @@ extension BTreeNode {
 
         @discardableResult
         mutating func prev<M>(using metric: M, edge: BTreeMetricEdge) -> Int? where M: BTreeMetric<Summary> {
-            assert(rootStorage != nil)
+            assert(rootContentsRef != nil)
             if leaf == nil || position == 0 {
                 invalidate()
                 return nil
@@ -680,7 +649,7 @@ extension BTreeNode {
         // If the last boundary is at the end of the leaf, it's only valid if
         // it's less than originalPosition.
         mutating func last<M>(withinLeafUsing metric: M, edge: BTreeMetricEdge, originalPosition: Int) -> Int? where M: BTreeMetric<Summary> {
-            assert(rootStorage != nil && leaf != nil)
+            assert(rootContentsRef != nil && leaf != nil)
             if offsetOfLeaf + leaf!.count < originalPosition && metric.isBoundary(leaf!.count, in: leaf!, edge: edge) {
                 nextLeaf()
                 return position
@@ -700,8 +669,8 @@ extension BTreeNode {
 
         @discardableResult
         mutating func next<M>(using metric: M, edge: BTreeMetricEdge) -> Int? where M: BTreeMetric<Summary> {
-            assert(rootStorage != nil)
-            if leaf == nil || position == rootStorage!.count {
+            assert(rootContentsRef != nil)
+            if leaf == nil || position == root.count {
                 invalidate()
                 return nil
             }
@@ -745,9 +714,9 @@ extension BTreeNode {
         }
 
         mutating func next<M>(withinLeafUsing metric: M, edge: BTreeMetricEdge) -> Int? where M: BTreeMetric<Summary> {
-            assert(rootStorage != nil && leaf != nil)
+            assert(rootContentsRef != nil && leaf != nil)
 
-            let isLastLeaf = offsetOfLeaf + leaf!.count == rootStorage!.count
+            let isLastLeaf = offsetOfLeaf + leaf!.count == root.count
 
             let newOffsetInLeaf = metric.next(offsetInLeaf, in: leaf!, edge: edge)
             if newOffsetInLeaf == nil && isLastLeaf && edge == .leading {
@@ -773,7 +742,7 @@ extension BTreeNode {
         // Moves to the start of the previous leaf, regardless of offsetInLeaf.
         @discardableResult
         mutating func prevLeaf() -> (Leaf, Int)? {
-            assert(rootStorage != nil)
+            assert(rootContentsRef != nil)
 
             if leaf == nil {
                 return nil
@@ -797,11 +766,11 @@ extension BTreeNode {
 
             // descend right
             while !node.isLeaf {
-                path.append(PathElement(storage: node.storage, slot: node.children.count - 1))
+                path.append(PathElement(contentsRef: node.contentsRef, slot: node.children.count - 1))
                 node = node.children[node.children.count - 1]
             }
 
-            self.leafStorage = node.storage
+            self.leafContentsRef = node.contentsRef
             self.offsetOfLeaf -= node.count
             self.position = offsetOfLeaf
 
@@ -810,7 +779,7 @@ extension BTreeNode {
 
         @discardableResult
         mutating func nextLeaf() -> (Leaf, Int)? {
-            assert(rootStorage != nil)
+            assert(rootContentsRef != nil)
 
             guard let leaf else {
                 return nil
@@ -818,13 +787,13 @@ extension BTreeNode {
 
             self.position = offsetOfLeaf + leaf.count
 
-            if position == rootStorage!.count {
+            if position == root.count {
                 invalidate()
                 return nil
             }
 
             // ascend until we can go right
-            while let el = path.last, el.slot == el.storage.children.count - 1 {
+            while let el = path.last, el.slot == el.node.children.count - 1 {
                 path.removeLast()
             }
 
@@ -835,11 +804,11 @@ extension BTreeNode {
 
             // descend left
             while !node.isLeaf {
-                path.append(PathElement(storage: node.storage, slot: 0))
+                path.append(PathElement(contentsRef: node.contentsRef, slot: 0))
                 node = node.children[0]
             }
 
-            self.leafStorage = node.storage
+            self.leafContentsRef = node.contentsRef
             self.offsetOfLeaf = position
             return read()
         }
@@ -855,7 +824,7 @@ extension BTreeNode {
         }
 
         mutating func floorLeaf() -> Leaf? {
-            assert(rootStorage != nil)
+            assert(rootContentsRef != nil)
 
             guard let leaf else {
                 return nil
@@ -870,7 +839,7 @@ extension BTreeNode {
                 return 0
             }
 
-            var node = BTreeNode(storage: rootStorage!)
+            var node = BTreeNode(sharing: rootContentsRef!)
             var measure: M.Unit = 0
             var pos = pos
 
@@ -889,7 +858,7 @@ extension BTreeNode {
         }
 
         mutating func descend<M>(toLeafContaining measure: M.Unit, asMeasuredBy metric: M, edge: BTreeMetricEdge) where M: BTreeMetric<Summary> {
-            var node = BTreeNode(storage: rootStorage!)
+            var node = BTreeNode(sharing: rootContentsRef!)
             var offset = 0
             var measure = measure
 
@@ -906,43 +875,43 @@ extension BTreeNode {
                     measure -= childMeasure
                     slot += 1
                 }
-                path.append(PathElement(storage: node.storage, slot: slot))
+                path.append(PathElement(contentsRef: node.contentsRef, slot: slot))
                 node = node.children[slot]
             }
 
-            self.leafStorage = node.storage
+            self.leafContentsRef = node.contentsRef
             self.position = offset
             self.offsetOfLeaf = offset
         }
 
         var isValid: Bool {
-            leafStorage != nil
+            leafContentsRef != nil
         }
 
         func validate(for root: BTreeNode) {
-            precondition(self.rootStorage === root.storage)
+            precondition(self.rootContentsRef === root.contentsRef)
             precondition(self.mutationCount == root.mutationCount)
-            precondition(self.leafStorage != nil)
+            precondition(self.leafContentsRef != nil)
         }
 
         func validate(_ other: Index) {
-            precondition(rootStorage === other.rootStorage && rootStorage != nil)
-            precondition(mutationCount == rootStorage!.mutationCount)
+            precondition(rootContentsRef === other.rootContentsRef && rootContentsRef != nil)
+            precondition(mutationCount == root.mutationCount)
             precondition(mutationCount == other.mutationCount)
-            precondition(leafStorage != nil && other.leafStorage != nil)
+            precondition(leafContentsRef != nil && other.leafContentsRef != nil)
         }
 
         func assertValid(for root: BTreeNode) {
-            assert(self.rootStorage === root.storage)
+            assert(self.rootContentsRef === root.contentsRef)
             assert(self.mutationCount == root.mutationCount)
-            assert(self.leafStorage != nil)
+            assert(self.leafContentsRef != nil)
         }
 
         func assertValid(_ other: Index) {
-            assert(rootStorage === other.rootStorage && rootStorage != nil)
-            assert(mutationCount == rootStorage!.mutationCount)
+            assert(rootContentsRef === other.rootContentsRef && rootContentsRef != nil)
+            assert(mutationCount == root.mutationCount)
             assert(mutationCount == other.mutationCount)
-            assert(leafStorage != nil && other.leafStorage != nil)
+            assert(leafContentsRef != nil && other.leafContentsRef != nil)
         }
 
         func read() -> (Leaf, Int)? {
@@ -954,7 +923,7 @@ extension BTreeNode {
         }
 
         mutating func invalidate() {
-            self.leafStorage = nil
+            self.leafContentsRef = nil
             self.offsetOfLeaf = -1
         }
     }
@@ -1355,7 +1324,7 @@ extension BTreeNode where Summary: BTreeDefaultMetric {
 
 // MARK: - Mutation
 
-extension BTreeNodeProtocol {
+extension BTreeNode {
     mutating func mutatingForEachPair(startingAt position: Int, using block: (inout Leaf, inout Leaf) -> Bool) {
         precondition(position >= 0 && position <= count)
 
@@ -1364,14 +1333,14 @@ extension BTreeNodeProtocol {
             return
         }
 
-        func mutatePair(_ pos: Int, _ left: inout BTreeNode<Summary>, _ right: inout BTreeNode<Summary>) -> Bool {
+        func mutatePair(_ pos: Int, _ left: inout BTreeNode, _ right: inout BTreeNode) -> Bool {
             assert(left.height == right.height)
 
             if left.isLeaf {
                 assert(right.isLeaf)
 
-                return left.updateLeaf { a in
-                    right.updateLeaf { b in
+                return left.editLeaf { a in
+                    right.editLeaf { b in
                         block(&a, &b)
                     }
                 }
@@ -1379,54 +1348,53 @@ extension BTreeNodeProtocol {
 
             // A root with height=1 can have 2...maxChild children.
             // All other non-leaf nodes can have minChild...maxChild children.
-            // assert(left.children.count > 1 && right.children.count > 1)
             assert(left.children.count > 1)
             assert(right.children.count > 1)
 
-            left.ensureUnique()
-            left.storage.mutationCount &+= 1
-            defer { left.updateNonLeafMetadata() }
-            defer { left.mergeUndersizedChildren() }
+            let leftCount = left.count
+            let rightCount = right.count
 
-            var (offset, more) = mutateChildren(pos, &left)
+            return left.editChildren { leftChildren in
+                defer { BTreeNode.mergeUndersized(&leftChildren) }
 
-            if !more {
-                return false
+                let (offset, more) = mutateChildren(pos, &leftChildren, parentCount: leftCount)
+                if !more {
+                    return false
+                }
+
+                return right.editChildren { rightChildren in
+                    defer { BTreeNode.mergeUndersized(&rightChildren) }
+
+                    // handle the middle pair
+                    if !mutatePair(max(0, pos - offset - leftChildren.last!.count), &leftChildren[leftChildren.count - 1], &rightChildren[0]) {
+                        return false
+                    }
+
+                    // handle the rest of the pairs
+                    return mutateChildren(max(0, pos - offset), &rightChildren, parentCount: rightCount).1
+                }
             }
-
-            right.ensureUnique()
-            right.storage.mutationCount &+= 1
-            defer { right.updateNonLeafMetadata() }
-            defer { right.mergeUndersizedChildren() }
-
-            // handle the middle pair
-            if !mutatePair(max(0, pos - offset - left.children.last!.count), &left.children[left.children.count - 1], &right.children[0]) {
-                return false
-            }
-
-            // handle the rest of the pairs
-            (_, more) = mutateChildren(max(0, pos - offset), &right)
-            return more
         }
 
-        func mutateChildren<N>(_ pos: Int, _ n: inout N) -> (Int, Bool) where N: BTreeNodeProtocol<Summary> {
-            var mutated: [BTreeNode<Summary>] = [n.children.removeFirst()]
+        // Return the last pair's boundary in the parent before the edit, and whether to continue.
+        func mutateChildren(_ pos: Int, _ children: inout [BTreeNode], parentCount: Int) -> (Int, Bool) {
+            var mutated: [BTreeNode] = [children.removeFirst()]
             var offset = 0
             var more = true
-            while !n.children.isEmpty {
+            while !children.isEmpty {
                 let end = offset + mutated[mutated.count - 1].count
                 defer { offset = end }
 
-                var next = n.children.removeFirst()
+                var next = children.removeFirst()
 
-                if pos > end || (pos == end && pos < n.count) {
+                if pos > end || (pos == end && pos < parentCount) {
                     mutated.append(next)
                     continue
                 }
 
                 if !mutatePair(max(0, pos - offset), &mutated[mutated.count - 1], &next) {
                     mutated.append(next)
-                    mutated.append(contentsOf: n.children)
+                    mutated.append(contentsOf: children)
                     more = false
                     break
                 }
@@ -1434,15 +1402,15 @@ extension BTreeNodeProtocol {
                 mutated.append(next)
             }
 
-            n.children = mutated
+            children = mutated
             return (offset, more)
         }
 
-        ensureUnique()
-        storage.mutationCount &+= 1
-        _ = mutateChildren(position, &self)
-        mergeUndersizedChildren()
-        updateNonLeafMetadata()
+        let parentCount = count
+        editChildren { children in
+            _ = mutateChildren(position, &children, parentCount: parentCount)
+            BTreeNode.mergeUndersized(&children)
+        }
 
         #if CHECK_INVARIANTS
         checkInvariants()
@@ -1450,34 +1418,34 @@ extension BTreeNodeProtocol {
     }
 
     mutating func mutatingForEach(startingAt position: Int, using block: (_ offsetOfLeaf: Int, _ leaf: inout Leaf) -> Bool) {
-        func helper<N>(_ pos: Int, _ offsetOfNode: Int, _ n: inout N) -> Bool where N: BTreeNodeProtocol<Summary> {
+        func helper(_ pos: Int, _ offsetOfNode: Int, _ n: inout BTreeNode) -> Bool {
             if n.isLeaf {
-                return n.updateLeaf { l in block(offsetOfNode, &l) }
+                return n.editLeaf { l in block(offsetOfNode, &l) }
             }
 
-            n.ensureUnique()
-            n.storage.mutationCount &+= 1
-            defer { n.updateNonLeafMetadata() }
-            defer { n.mergeUndersizedChildren() }
+            let count = n.count
+            return n.editChildren { children in
+                defer { BTreeNode.mergeUndersized(&children) }
 
-            var offset = 0
-            for i in 0..<n.children.count {
-                let end = offset + n.children[i].count
+                var offset = 0
+                for i in 0..<children.count {
+                    let end = offset + children[i].count
 
-                // skip children that don't contain pos, making an exception for pos == count
-                if pos > end || (pos == end && pos < n.count) {
-                    offset += n.children[i].count
-                    continue
+                    // skip children that don't contain pos, making an exception for pos == count
+                    if pos > end || (pos == end && pos < count) {
+                        offset += children[i].count
+                        continue
+                    }
+
+                    if !helper(max(0, pos - offset), offsetOfNode+offset, &children[i]) {
+                        return false
+                    }
+
+                    offset += children[i].count
                 }
 
-                if !helper(max(0, pos - offset), offsetOfNode+offset, &n.children[i]) {
-                    return false
-                }
-
-                offset += n.children[i].count
+                return true
             }
-
-            return true
         }
 
         _ = helper(position, 0, &self)
@@ -1487,11 +1455,7 @@ extension BTreeNodeProtocol {
         #endif
     }
 
-    // N.b. doesn't update metadata, requires self to be unique.
-    mutating func mergeUndersizedChildren() {
-        assert(!isLeaf)
-        assert(isUnique())
-
+    static func mergeUndersized(_ children: inout [BTreeNode]) {
         guard children.contains(where: \.isUndersized) else {
             return
         }
@@ -1501,19 +1465,22 @@ extension BTreeNodeProtocol {
             assert(children[i].height == children[i+1].height)
 
             if children[i].isUndersized || children[i+1].isUndersized {
+                let other = children[i+1]
                 if children[i].isLeaf {
-                    let other = children[i+1]
-                    let newLeaf = children[i].updateLeaf { $0.pushMaybeSplitting(other: other.leaf) }
+                    let newLeaf = children[i].editLeaf { $0.pushMaybeSplitting(other: other.leaf) }
                     if let newLeaf {
                         children[i+1] = BTreeNode(leaf: newLeaf)
                     } else {
                         children.remove(at: i+1)
                     }
                 } else {
-                    let (left, right) = children(merging: children[i].children, with: children[i+1].children)
-                    children[i].updateChildren { $0 = left }
+                    let right = children[i].editChildren { left in
+                        let (l, r) = merging(left, with: other.children)
+                        left = l
+                        return r
+                    }
                     if let right {
-                        children[i+1].updateChildren { $0 = right }
+                        children[i+1] = BTreeNode(children: right)
                     } else {
                         children.remove(at: i+1)
                     }
@@ -1528,7 +1495,7 @@ extension BTreeNodeProtocol {
 
     #if CHECK_INVARIANTS
     func checkInvariants() {
-        func helper<N>(_ n: N, isRoot: Bool) where N: BTreeNodeProtocol<Summary> {
+        func helper(_ n: BTreeNode, isRoot: Bool) {
             if isRoot {
                 // we don't have a good way to check a tree of height=0. In that case, the root
                 // (which is a leaf) is allowed to be undersized, but not too big (oversized?).
@@ -1566,115 +1533,47 @@ extension BTreeNodeProtocol {
     #endif
 
     @discardableResult
-    mutating func updateLeaf<T>(_ body: (inout Leaf) -> T) -> T {
-        precondition(isLeaf, "updateLeaf called on a non-leaf node")
-        ensureUnique()
-        storage.mutationCount &+= 1
-        let r = body(&storage.leaf)
-        updateLeafMetadata()
-        return r
-    }
-
-    mutating func updateChildren<T>(_ body: (inout [BTreeNode<Summary>]) -> T) -> T {
-        precondition(!isLeaf, "updateChildren called on a leaf node")
-        ensureUnique()
-        storage.mutationCount &+= 1
-        let r = body(&storage.children)
-        updateNonLeafMetadata()
-        return r
-    }
-
-    mutating func updateLeafMetadata() {
-        assert(isLeaf)
-        storage.count = storage.leaf.count
-        storage.leafCount = 1
-        storage.summary = Summary(summarizing: storage.leaf)
-    }
-
-    mutating func updateNonLeafMetadata() {
-        let height = storage.children[0].height + 1
-        var count = 0
-        var leafCount = 0
-        var summary = Summary.zero
-
-        for child in storage.children {
-            assert(child.height + 1 == height)
-            assert(!child.isUndersized)
-            count += child.count
-            leafCount += child.leafCount
-            summary += child.summary
+    mutating func editLeaf<R>(_ body: (inout Leaf) -> R) -> R {
+        precondition(isLeaf, "editLeaf called on a non-leaf node")
+        willEdit()
+        defer {
+            contents.value.count = contents.value.leaf.count
+            contents.value.summary = Summary(summarizing: contents.value.leaf)
         }
+        return body(&contents.value.leaf)
+    }
 
-        storage.height = height
-        storage.count = count
-        storage.leafCount = leafCount
-        storage.summary = summary
+    @discardableResult
+    mutating func editChildren<R>(_ body: (inout [BTreeNode]) -> R) -> R {
+        precondition(!isLeaf, "editChildren called on a non-leaf node")
+        willEdit()
+        defer { contents.value.updateNonLeafMetadata() }
+        return body(&contents.value.children)
+    }
 
-        // in case we're changing from a leaf to an internal node in replaceChildren(with:merging:)
-        storage.leaf = .zero
+    private mutating func willEdit() {
+#if DEBUG
+        if !contents.isUnique() {
+            contents.value.copyCount += 1
+        }
+#endif
+        // Indices into this node are now invalid.
+        contents.value.mutationCount &+= 1
     }
 }
 
 // MARK: - Builder
 
-struct BTreeBuilder<Tree> where Tree: BTree {
+struct BTreeBuilder<Tree>: ~Copyable where Tree: BTree {
     typealias Summary = Tree.Summary
     typealias Leaf = Summary.Leaf
-    typealias Storage = BTreeNode<Summary>.Storage
+    typealias Node = BTreeNode<Summary>
 
-    // PartialTree is an optimization to reduce unnecessary copying.
-    // Unless a tree has been pushed on to the builder more than once,
-    // it will have exactly one reference inside the builder: either
-    // on the stack or in a local variable.
-    //
-    // For nodes created inside the builder, this is fine. But for
-    // uniquely referenced trees created outside the builder, this is
-    // a problem. As soon as the tree is in the builder, it has
-    // refcount=2 even though it's actually safe to mutate.
-    //
-    // To get around this, we record the result of isKnownUniquelyReferenced
-    // into isUnique before pushing the tree onto the stack.
-    struct PartialTree: BTreeNodeProtocol {
-        var storage: Storage
-        var _isUnique: Bool
-
-        init() {
-            self.storage = Storage()
-            self._isUnique = true
-        }
-
-        init<N>(_ node: N, isUnique: Bool) where N: BTreeNodeProtocol<Summary> {
-            self.storage = node.storage
-            self._isUnique = isUnique
-        }
-
-        init(leaf: Leaf) {
-            self.storage = Storage(leaf: leaf)
-            self._isUnique = true
-        }
-
-        init<S>(children: S) where S: Sequence<BTreeNode<Summary>> {
-            self.storage = Storage(children: Array(children))
-            self._isUnique = true
-        }
-
-        func isUnique() -> Bool {
-            _isUnique
-        }
-
-        mutating func ensureUnique() {
-            if !_isUnique {
-                _isUnique = true
-                storage = storage.copy()
-            }
-        }
-    }
-
-    // A stack of PartialTrees, strictly descending in height.
+    // A stack of nodes, strictly descending in height.
     // Each inner array contains trees of the same height and has a
     // count less than maxChild. For each inner array with count > 1,
     // no elements are undersized.
-    var stack: [[PartialTree]]
+    var stack: [[Node]]
     var skipFixup: Bool
 
     init() {
@@ -1686,15 +1585,6 @@ struct BTreeBuilder<Tree> where Tree: BTree {
         stack.isEmpty
     }
 
-    // Always call this method on a local variable, never directly on the child
-    // of an existing node. I.e. this is bad: push(&node.children[n]).
-    mutating func push(_ node: inout BTreeNode<Summary>) {
-        // must call isUnique() on a separate line, otherwise
-        // we end up with two references.
-        let isUnique = node.isUnique()
-        push(PartialTree(node, isUnique: isUnique))
-    }
-
     // Precondition: leaves must already be fixed up with each other.
     mutating func push<S>(leaves: S) where S: Sequence<Leaf> {
         for l in leaves {
@@ -1704,28 +1594,18 @@ struct BTreeBuilder<Tree> where Tree: BTree {
         skipFixup = false
     }
 
-    // For descendants of root, isKnownUniquelyReferenced isn't enough to know whether
-    // a node is safe to mutate or not. A node can have refcount=1 but a parent with
-    // refcount=2. To get around this, we pass down isUnique, a flag that starts out
-    // as isKnownUniquelyReferenced(&root.storage), and can only transition from true
-    // to false.
-    //
-    // N.b. always call this method on a local variable, never directly on the child
-    // of an existing node. I.e. this is bad: push(&node.children[n], slicedBy:...).
-    // If you don't do this, the builder will think that root is safe to mutate even
-    // though it's also a subtree of a larger tree.
-    mutating func push(_ root: inout BTreeNode<Summary>, slicedBy range: Range<Int>) {
+    // Pushes the parts of root in range, and does not change root. The pushed
+    // subtrees are shared with root. Thus the builder copies them before it edits them.
+    mutating func push(_ root: inout Node, slicedBy range: Range<Int>) {
         defer { skipFixup = false }
 
-        func helper(_ n: inout BTreeNode<Summary>, slicedBy r: Range<Int>, isUnique: Bool) {
-            let isUnique = isUnique && n.isUnique()
-
+        func helper(_ n: Node, slicedBy r: Range<Int>) {
             if r.isEmpty {
                 return
             }
 
             if r == 0..<n.count {
-                push(PartialTree(n, isUnique: isUnique))
+                push(n)
                 skipFixup = true
                 return
             }
@@ -1735,29 +1615,19 @@ struct BTreeBuilder<Tree> where Tree: BTree {
                 skipFixup = true
             } else {
                 var offset = 0
-                for i in 0..<n.children.count {
+                for child in n.children {
                     if r.upperBound <= offset {
                         break
                     }
 
-                    let childRange = 0..<n.children[i].count
-                    let intersection = childRange.clamped(to: r.offset(by: -offset))
-                    if isUnique {
-                        helper(&n.children[i], slicedBy: intersection, isUnique: true)
-                    } else {
-                        // Don't pass &n.children[i] directly. Array's _modify can replace
-                        // n.storage.children's buffer while another thread reads that same field,
-                        // even if helper never changes the child.
-                        var child = n.children[i]
-                        helper(&child, slicedBy: intersection, isUnique: false)
-                    }
-                    offset += n.children[i].count
+                    let intersection = (0..<child.count).clamped(to: r.offset(by: -offset))
+                    helper(child, slicedBy: intersection)
+                    offset += child.count
                 }
             }
         }
 
-        let isUnique = root.isUnique()
-        helper(&root, slicedBy: range, isUnique: isUnique)
+        helper(root, slicedBy: range)
     }
 
     mutating func push(leaf: Leaf, slicedBy range: Range<Int>) {
@@ -1765,17 +1635,16 @@ struct BTreeBuilder<Tree> where Tree: BTree {
     }
 
     mutating func push(leaf: Leaf) {
-        push(PartialTree(leaf: leaf))
+        push(Node(leaf: leaf))
     }
 
-    private mutating func push(_ node: PartialTree) {
+    mutating func push(_ n: consuming Node) {
         #if CHECK_INVARIANTS
         defer { checkInvariants() }
         #endif
-        var n = node
 
         // Ensure that n is no larger than the node at the top of the stack.
-        while let lastNode = stack.last?.last, lastNode.height < n.height {
+        while let h = stack.last?.last?.height, h < n.height {
             var popped = pop()
 
             if Leaf.needsFixupOnAppend && !skipFixup {
@@ -1797,8 +1666,8 @@ struct BTreeBuilder<Tree> where Tree: BTree {
                         let h1 = lastNode.height, h2 = n.height
                         fixup(&lastNode, &n)
                         if h1 != lastNode.height || h2 != n.height || lastNode.isUndersized || n.isUndersized {
-                            repushNoFixup(lastNode)
-                            repushNoFixup(n)
+                            repushNoFixup(consume lastNode)
+                            repushNoFixup(consume n)
                             return
                         }
                     }
@@ -1808,12 +1677,12 @@ struct BTreeBuilder<Tree> where Tree: BTree {
                 } else if n.isLeaf {
                     assert(lastNode.isLeaf)
 
-                    let newLeaf = lastNode.updateLeaf { $0.pushMaybeSplitting(other: n.leaf) }
+                    let newLeaf = lastNode.editLeaf { $0.pushMaybeSplitting(other: n.leaf) }
                     stack[stack.count - 1].append(lastNode)
 
                     if let newLeaf {
                         assert(!newLeaf.isUndersized)
-                        stack[stack.count - 1].append((PartialTree(leaf: newLeaf)))
+                        stack[stack.count - 1].append((Node(leaf: newLeaf)))
                     }
                 } else {
                     // The only time lastNode (which was already on the stack) would be
@@ -1824,22 +1693,23 @@ struct BTreeBuilder<Tree> where Tree: BTree {
                         let h1 = lastNode.height, h2 = n.height
                         fixup(&lastNode, &n)
                         if h1 != lastNode.height || h2 != n.height {
-                            repushNoFixup(lastNode)
-                            repushNoFixup(n)
+                            repushNoFixup(consume lastNode)
+                            repushNoFixup(consume n)
                             return
                         }
                     }
 
-                    let c1 = lastNode.children
-                    let c2 = n.children
-                    let count = c1.count + c2.count
+                    let right = n.children
+                    let count = lastNode.children.count + right.count
                     if count <= BTreeNode<Summary>.maxChild {
-                        stack[stack.count - 1].append(PartialTree(children: c1 + c2))
+                        var children = (consume lastNode).children
+                        children.append(contentsOf: right)
+                        stack[stack.count - 1].append(Node(children: children))
                     } else {
                         let split = count / 2
-                        let children = [c1, c2].joined()
-                        stack[stack.count - 1].append(PartialTree(children: children.prefix(split)))
-                        stack[stack.count - 1].append(PartialTree(children: children.dropFirst(split)))
+                        let children = [lastNode.children, right].joined()
+                        stack[stack.count - 1].append(Node(children: children.prefix(split)))
+                        stack[stack.count - 1].append(Node(children: children.dropFirst(split)))
                     }
                 }
 
@@ -1853,8 +1723,8 @@ struct BTreeBuilder<Tree> where Tree: BTree {
                     var lastNode = popLast()!, h = lastNode.height
                     fixup(&lastNode, &n)
                     if h != lastNode.height || lastNode.height <= n.height {
-                        repushNoFixup(lastNode)
-                        repushNoFixup(n)
+                        repushNoFixup(consume lastNode)
+                        repushNoFixup(consume n)
                         return
                     }
 
@@ -1865,7 +1735,7 @@ struct BTreeBuilder<Tree> where Tree: BTree {
             } else {
                 if Leaf.needsFixupOnAppend && !skipFixup {
                     let h = n.height
-                    var blank = PartialTree()
+                    var blank = Node()
                     fixup(&blank, &n)
 
                     // fixup shouldn't change heights if either argument
@@ -1878,26 +1748,26 @@ struct BTreeBuilder<Tree> where Tree: BTree {
         }
     }
 
-    private mutating func popLast() -> PartialTree? {
+    private mutating func popLast() -> Node? {
         if stack.isEmpty {
             return nil
         }
         return stack[stack.count - 1].removeLast()
     }
 
-    private mutating func pop() -> PartialTree {
-        let partialTrees = stack.removeLast()
-        assert(!partialTrees.isEmpty)
+    private mutating func pop() -> Node {
+        var nodes = stack.removeLast()
+        assert(!nodes.isEmpty)
 
-        if partialTrees.count == 1 {
-            return partialTrees[0]
+        if nodes.count == 1 {
+            return nodes.removeLast()
         } else {
-            return PartialTree(children: partialTrees.map { BTreeNode<Summary>($0) })
+            return Node(children: nodes)
         }
     }
 
     consuming func build() -> Tree {
-        var n: PartialTree = PartialTree()
+        var n: Node = Node()
         while !stack.isEmpty {
             var popped = pop()
             if Leaf.needsFixupOnAppend && !skipFixup {
@@ -1908,10 +1778,10 @@ struct BTreeBuilder<Tree> where Tree: BTree {
             n = popped
         }
 
-        return Tree(BTreeNode(n))
+        return Tree(n)
     }
 
-    private func fixup(_ left: inout PartialTree, _ right: inout PartialTree) {
+    private func fixup(_ left: inout Node, _ right: inout Node) {
         var done = false
         left.mutatingForEach(startingAt: left.count) { _, prev in
             right.mutatingForEach(startingAt: 0) { _, next in
@@ -1937,7 +1807,7 @@ struct BTreeBuilder<Tree> where Tree: BTree {
     // If that happens, we recurisvely re-push each tree without fixing up (they're now
     // guaranteed to be fixed up relative to each other), and then bail out of the
     // original push.
-    mutating func repushNoFixup(_ n: PartialTree) {
+    mutating func repushNoFixup(_ n: consuming Node) {
         assert(!skipFixup)
 
         // because we're in the middle of a push, it's possible the last stack is
@@ -1965,8 +1835,8 @@ struct BTreeBuilder<Tree> where Tree: BTree {
     #endif
 }
 
-extension BTreeNodeProtocol {
-    mutating func append<N>(_ other: N) where N: BTreeNodeProtocol<Summary> {
+extension BTreeNode {
+    mutating func append(_ other: BTreeNode) {
         if other.isEmpty {
             return
         }
@@ -1976,57 +1846,55 @@ extension BTreeNodeProtocol {
 
         if h1 < h2 {
             if h1 == h2 - 1 && !isUndersized {
-                replaceChildren(with: [BTreeNode(copying: self)], merging: other.children)
+                self = BTreeNode.joining([self], other.children)
                 return
             }
 
             append(other.children[0])
             // height rather than h1 becuase self.append() can increment height
             if height == h2 - 1 {
-                replaceChildren(with: [BTreeNode(copying: self)], merging: other.children.dropFirst())
+                self = BTreeNode.joining([self], other.children.dropFirst())
             } else {
-                replaceChildren(with: children, merging: other.children.dropFirst())
+                self = BTreeNode.joining(self.children, other.children.dropFirst())
             }
         } else if h1 == h2 {
             if !isUndersized && !other.isUndersized {
-                replaceChildren(with: [BTreeNode(copying: self)], merging: [BTreeNode(other)])
+                self = BTreeNode.joining([self], [other])
             } else if h1 == 0 {
                 append(leafNode: other)
             } else {
-                replaceChildren(with: children, merging: other.children)
+                self = BTreeNode.joining(self.children, other.children)
             }
         } else {
+            var children = (consume self).children
+
             if h2 == h1 - 1 && !other.isUndersized {
-                replaceChildren(with: children, merging: [BTreeNode(other)])
+                self = BTreeNode.joining(children, [other])
                 return
             }
 
-            children[children.count - 1].append(other)
-            if children.last!.height == h1 - 1 {
-                replaceChildren(with: children.dropLast(), merging: [children.last!])
+            var last = children.removeLast()
+            last.append(other)
+            if last.height == h1 - 1 {
+                self = BTreeNode.joining(children, [last])
             } else {
-                replaceChildren(with: children.dropLast(), merging: children.last!.children)
+                self = BTreeNode.joining(children, last.children)
             }
         }
     }
 
-    mutating func replaceChildren<C1, C2>(with leftChildren: C1, merging rightChildren: C2) where C1: Collection<BTreeNode<Summary>>, C2: Collection<BTreeNode<Summary>> {
-        ensureUnique()
-        storage.mutationCount &+= 1
-
-        let (left, right) = children(merging: leftChildren, with: rightChildren)
-        if let right {
-            let n1 = BTreeNode<Summary>(children: left)
-            let n2 = BTreeNode<Summary>(children: right)
-            storage.children = [n1, n2]
+    // Returns a node with the children of left and right or, if there are too many, a node with
+    // two children that split them.
+    static func joining<C1, C2>(_ left: C1, _ right: C2) -> BTreeNode where C1: Collection<BTreeNode>, C2: Collection<BTreeNode> {
+        let (l, r) = merging(left, with: right)
+        if let r {
+            return BTreeNode(children: [BTreeNode(children: l), BTreeNode(children: r)])
         } else {
-            storage.children = left
+            return BTreeNode(children: l)
         }
-
-        updateNonLeafMetadata()
     }
 
-    func children<C1, C2>(merging leftChildren: C1, with rightChildren: C2) -> ([BTreeNode<Summary>], [BTreeNode<Summary>]?) where C1: Collection<BTreeNode<Summary>>, C2: Collection<BTreeNode<Summary>> {
+    static func merging<C1, C2>(_ leftChildren: C1, with rightChildren: C2) -> ([BTreeNode], [BTreeNode]?) where C1: Collection<BTreeNode>, C2: Collection<BTreeNode> {
         let count = leftChildren.count + rightChildren.count
         assert(count <= BTreeNode<Summary>.maxChild*2)
 
@@ -2040,14 +1908,13 @@ extension BTreeNodeProtocol {
         }
     }
 
-    mutating func append<N>(leafNode other: N) where N: BTreeNodeProtocol<Summary> {
+    mutating func append(leafNode other: BTreeNode) {
         assert(isLeaf && other.isLeaf)
 
-        let newLeaf = updateLeaf { $0.pushMaybeSplitting(other: other.leaf) }
+        let newLeaf = editLeaf { $0.pushMaybeSplitting(other: other.leaf) }
 
         if let newLeaf {
-            // No need to explicitly copy self because we're creating a new storage.
-            storage = Storage(children: [BTreeNode(self), BTreeNode(leaf: newLeaf)])
+            self = BTreeNode(children: [self, BTreeNode(leaf: newLeaf)])
         }
     }
 }
@@ -2082,7 +1949,7 @@ extension BTreeNode.LeavesView: BidirectionalCollection {
 
         // the index before endIndex
         var lastLeaf: Bool {
-            ni.rootStorage!.count == ni.offsetOfLeaf + ni.leaf!.count && ni.position < ni.rootStorage!.count
+            ni.root.count == ni.offsetOfLeaf + ni.leaf!.count && ni.position < ni.root.count
         }
     }
 
@@ -2154,7 +2021,7 @@ struct BTreeDelta<Tree> where Tree: BTree {
             case let (.insert(a), .insert(b)):
                 // Reference equality. Kind of a hack, but the
                 // Equatable conformance is just for testing.
-                return a.storage === b.storage
+                return a.contentsRef === b.contentsRef
             default:
                 return false
             }
@@ -2261,8 +2128,7 @@ extension BTree {
             case let .copy(start, end):
                 b.push(&r, slicedBy: start..<end)
             case let .insert(node):
-                var n = node
-                b.push(&n)
+                b.push(node)
             }
         }
         return b.build()

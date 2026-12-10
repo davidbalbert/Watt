@@ -278,10 +278,10 @@ final class SpansTests: XCTestCase {
 
         var sb2 = SpansBuilder<Int>(totalCount: 3)
         sb2.add(-1, covering: 0..<3)
-        var s2 = sb2.build()
+        let s2 = sb2.build()
 
         var b = BTreeBuilder<Spans<Int>>()
-        b.push(&s2.root)
+        b.push(s2.root)
         b.push(&s1.root, slicedBy: 1..<255)
         let s3 = b.build()
 
@@ -322,10 +322,10 @@ final class SpansTests: XCTestCase {
 
         var sb2 = SpansBuilder<Int>(totalCount: 3)
         sb2.add(0, covering: 0..<3)
-        var s2 = sb2.build()
+        let s2 = sb2.build()
 
         var b = BTreeBuilder<Spans<Int>>()
-        b.push(&s2.root)
+        b.push(s2.root)
         b.push(&s1.root, slicedBy: 1..<255)
         let s3 = b.build()
 
@@ -550,19 +550,19 @@ final class SpansTests: XCTestCase {
         // One leaf of 64 spans, ending with 7.
         var lb = BTreeBuilder<Spans<Int>>()
         lb.push(leaf: leaf((0..<63).map { $0 % 2 } + [7]))
-        var left = lb.build()
+        let left = lb.build()
 
         // Two leaves. The first has exactly minSize (32) spans and starts with 7.
         var rb = BTreeBuilder<Spans<Int>>()
         rb.push(leaf: leaf([7] + (0..<31).map { $0 % 2 + 2 }))
         rb.push(leaf: leaf((0..<64).map { $0 % 2 + 4 }))
-        var right = rb.build()
+        let right = rb.build()
         XCTAssertEqual(right.root.height, 1)
 
         // Fixup merges the two 7s, which leaves right's first leaf with 31 spans.
         var b = BTreeBuilder<Spans<Int>>()
-        b.push(&left.root)
-        b.push(&right.root)
+        b.push(left.root)
+        b.push(right.root)
         let s = b.build()
 
         XCTAssertGreaterThan(s.root.height, 0)

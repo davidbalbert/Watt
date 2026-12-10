@@ -395,18 +395,16 @@ extension Heights {
         // Pushing r.count..<r.count onto a BTree.Builder will always be a no-op even
         // if there is an empty last line, because pushing an empty range is defined
         // to do nothing. Instead, we have to account for that here by including the
-        // empty last line in new if necessary. The check for suffixCount > 0 ensures
+        // empty last line in the replacement if necessary. The check for suffixCount > 0 ensures
         // that we don't include two empty lines at the end.
         if end == root.count && suffixCount > 0 && root.summary.endsWithBlankLine {
             hb.addLine(withBaseCount: 0, height: 14)
         }
 
-        var new = hb.build()
-
         var b = BTreeBuilder<Heights>()
         var r = root
         b.push(&r, slicedBy: 0..<start)
-        b.push(&new.root)
+        b.push(hb.build().root)
         b.push(&r, slicedBy: end..<r.count)
 
         self = b.build()
@@ -728,7 +726,7 @@ extension BTreeMetric<HeightsSummary> where Self == Heights.HeightsMetric {
     static var heights: Heights.HeightsMetric { Heights.HeightsMetric() }
 }
 
-struct HeightsBuilder {
+struct HeightsBuilder: ~Copyable {
     var b: BTreeBuilder<Heights>
     var leaf: HeightsLeaf
     var first: Bool

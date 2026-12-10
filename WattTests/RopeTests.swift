@@ -864,8 +864,8 @@ final class RopeTests: XCTestCase {
     // If you push a smaller tree followed by a bigger tree, builder concats them together
     // until we're pushing the smaller tree onto the stack. Make sure fixup happens here too.
     func testSmallFollowedByLargeRopeFixup() {
-        var r1 = Rope(String(repeating: "a", count: 1000))
-        var r2 = Rope("\u{0301}" + String(repeating: "b", count: 1999))
+        let r1 = Rope(String(repeating: "a", count: 1000))
+        let r2 = Rope("\u{0301}" + String(repeating: "b", count: 1999))
 
         XCTAssertEqual(0, r1.root.height)
         XCTAssertEqual(1000, r1.root.count)
@@ -879,8 +879,8 @@ final class RopeTests: XCTestCase {
         XCTAssertEqual(2001, r2.utf8.count) // "´" takes up two bytes
 
         var b = BTreeBuilder<Rope>()
-        b.push(&r1.root)
-        b.push(&r2.root)
+        b.push(r1.root)
+        b.push(r2.root)
         let r = b.build()
 
         XCTAssertEqual(1, r.root.height)
@@ -2383,7 +2383,7 @@ final class RopeTests: XCTestCase {
     }
 
     func testBTreeBuilderFixesUpMultipleNonLeafNodes() {
-        var r1 = Rope(String(repeating: "a", count: 8000))
+        let r1 = Rope(String(repeating: "a", count: 8000))
 
         XCTAssertEqual(r1.count, 8000)
         XCTAssertEqual(r1.unicodeScalars.count, 8000)
@@ -2395,7 +2395,7 @@ final class RopeTests: XCTestCase {
         XCTAssert(!r1.root.isUndersized)
 
         // 'combining acute accent' + "b"*7999
-        var r2 = Rope("\u{0301}" + String(repeating: "b", count: 7999))
+        let r2 = Rope("\u{0301}" + String(repeating: "b", count: 7999))
 
         XCTAssertEqual(r2.count, 8000)
         XCTAssertEqual(r2.unicodeScalars.count, 8000)
@@ -2407,8 +2407,8 @@ final class RopeTests: XCTestCase {
         XCTAssert(!r2.root.isUndersized)
 
         var b = BTreeBuilder<Rope>()
-        b.push(&r1.root)
-        b.push(&r2.root)
+        b.push(r1.root)
+        b.push(r2.root)
         let r = b.build()
 
         XCTAssertEqual(r.count, 15999)
@@ -2423,7 +2423,7 @@ final class RopeTests: XCTestCase {
     }
 
     func testBTreeBuilderFixesUpUndersizedNonLeafNodes() {
-        var r1 = Rope(String(repeating: "a", count: 3000))
+        let r1 = Rope(String(repeating: "a", count: 3000))
 
         XCTAssertEqual(r1.count, 3000)
         XCTAssertEqual(r1.unicodeScalars.count, 3000)
@@ -2435,7 +2435,7 @@ final class RopeTests: XCTestCase {
         XCTAssert(r1.root.isUndersized)
 
         // 'combining acute accent' + "b"*2999
-        var r2 = Rope("\u{0301}" + String(repeating: "b", count: 2999))
+        let r2 = Rope("\u{0301}" + String(repeating: "b", count: 2999))
 
         XCTAssertEqual(r2.count, 3000)
         XCTAssertEqual(r2.unicodeScalars.count, 3000)
@@ -2447,8 +2447,8 @@ final class RopeTests: XCTestCase {
         XCTAssert(r2.root.isUndersized)
 
         var b = BTreeBuilder<Rope>()
-        b.push(&r1.root)
-        b.push(&r2.root)
+        b.push(r1.root)
+        b.push(r2.root)
         let r = b.build()
 
         XCTAssertEqual(r.count, 5999)
@@ -2513,5 +2513,33 @@ final class RopeTests: XCTestCase {
         XCTAssertEqual(r.root.height, 0)
         XCTAssertEqual(r.root.count, 1001)
     }
-}
 
+    // All nodes in a tree, with their mutationCount. Editing a node in place changes
+    // its mutationCount, and copying it gives it different storage.
+    func nodeStates(_ root: BTreeNode<RopeSummary>) -> [(ObjectIdentifier, Int)] {
+        var states: [(ObjectIdentifier, Int)] = []
+        func walk(_ n: BTreeNode<RopeSummary>) {
+            states.append((ObjectIdentifier(n.contentsRef), n.mutationCount))
+            if !n.isLeaf {
+                n.children.forEach(walk)
+            }
+        }
+        walk(root)
+        return states
+    }
+
+    func testEditingNeverWritesToASnapshotsNodes() {
+        var r = Rope(String(repeating: "a", count: 100_000))
+        let snapshot = r
+        let before = nodeStates(snapshot.root)
+
+        let boundary = r.root.children[0].count
+        r.removeSubrange(r.index(at: boundary - 1)..<r.index(at: boundary + 1))
+        r.insert("x", at: r.index(at: boundary - 1))
+        r.append("y\n")
+
+        let after = nodeStates(snapshot.root)
+        XCTAssertEqual(before.count, after.count)
+        XCTAssert(zip(before, after).allSatisfy { $0.0 == $1.0 && $0.1 == $1.1 })
+    }
+}
