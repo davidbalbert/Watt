@@ -1534,19 +1534,30 @@ extension BTreeNodeProtocol {
                 // Unfortunately, we don't have "isOversized," and I don't feel like adding it
                 // right now.
                 if n.height > 0 {
-                    assert(n.children.count > 1 && n.children.count <= BTreeNode<Summary>.maxChild)
+                    assert(n.children.count > 1)
                 }
             } else {
-                assert(!isUndersized)
+                assert(!n.isUndersized)
             }
 
-            guard height > 0 else {
+            guard n.height > 0 else {
+                assert(n.count == n.leaf.count)
+                assert(n.leafCount == 1)
                 return
             }
 
+            assert(n.children.count <= BTreeNode<Summary>.maxChild)
+
+            var count = 0
+            var leafCount = 0
             for c in n.children {
-                c.checkInvariants()
+                assert(c.height == n.height - 1)
+                count += c.count
+                leafCount += c.leafCount
+                helper(c, isRoot: false)
             }
+            assert(count == n.count)
+            assert(leafCount == n.leafCount)
         }
 
         helper(self, isRoot: true)

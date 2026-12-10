@@ -174,7 +174,9 @@ final class RopeTests: XCTestCase {
     }
 
     func testReplaceSubrangeVeryLong() {
-        var r = Rope(String(repeating: "a", count: 1_000_000))
+        let original = String(repeating: "a", count: 1_000_000)
+        let snapshot = Rope(original)
+        var r = snapshot
         let start = r.index(r.startIndex, offsetBy: 40_000)
         let end = r.index(r.startIndex, offsetBy: 750_000)
 
@@ -184,6 +186,7 @@ final class RopeTests: XCTestCase {
         // use XCTAssert rather than XCTAssertEqual because Xcode chokes on showing an error
         // message that's ~1,000,000 characters long.
         XCTAssert(String(repeating: "a", count: 40_000) + String(repeating: "b", count: 710_000) + String(repeating: "a", count: 250_000) == String(r), "not equal")
+        XCTAssert(String(snapshot) == original, "replacement changed the snapshot")
     }
 
     func testReplaceSubrangeOnUnicodeScalarBoundary() {

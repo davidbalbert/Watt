@@ -1030,12 +1030,17 @@ final class HeightsTests: XCTestCase {
         XCTAssertEqual(heights.root.children[1].count, 640)
         XCTAssertEqual(heights.root.children[2].count, 640)
 
+        let snapshot = heights
         for i in 0..<192 {
             let hi = heights.index(at: 10*i)
             heights[hi] = 30
         }
 
         XCTAssertEqual(heights.contentHeight, 5760)
+        XCTAssertEqual(snapshot.contentHeight, 2688)
+        for i in 0..<192 {
+            XCTAssertEqual(snapshot[10*i], 14)
+        }
 
         XCTAssertEqual(heights.root.count, 1920)
         XCTAssertEqual(heights.root.height, 1)
