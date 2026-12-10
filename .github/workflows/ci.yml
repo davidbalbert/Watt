@@ -13,6 +13,28 @@ jobs:
         with:
           submodules: true
 
+      - name: Set up cache paths
+        id: xcode
+        run: |
+          echo "PACKAGES_DIR=$RUNNER_TEMP/packages" >> "$GITHUB_ENV"
+          echo "CAS_DIR=$RUNNER_TEMP/compilation-cache" >> "$GITHUB_ENV"
+          echo "version=$(xcodebuild -version | awk 'NR==1{v=$2} NR==2{b=$3} END{print v "-" b}')" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Swift packages
+        uses: actions/cache@v6
+        with:
+          path: ${{ env.PACKAGES_DIR }}
+          key: packages-${{ hashFiles('Watt.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
+
+      # Compiled output is keyed by input contents, so a cache from any earlier
+      # main build is safe to reuse. Only main saves, so PRs don't fill the quota.
+      - name: Restore compilation cache
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ env.CAS_DIR }}
+          key: compilation-cache-${{ steps.xcode.outputs.version }}-${{ github.sha }}
+          restore-keys: compilation-cache-${{ steps.xcode.outputs.version }}-
+
       - name: Run Watt tests
         run: |
           set -o pipefail
@@ -20,8 +42,18 @@ jobs:
             -project Watt.xcodeproj \
             -scheme WattTests \
             -destination 'platform=macOS' \
+            -clonedSourcePackagesDirPath "$PACKAGES_DIR" \
             CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGN_IDENTITY=-
+            CODE_SIGN_IDENTITY=- \
+            COMPILATION_CACHE_ENABLE_CACHING=YES \
+            COMPILATION_CACHE_CAS_PATH="$CAS_DIR"
+
+      - name: Save compilation cache
+        if: github.ref == 'refs/heads/main'
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ env.CAS_DIR }}
+          key: compilation-cache-${{ steps.xcode.outputs.version }}-${{ github.sha }}
 
       - name: Run StandardKeyBindingResponder tests
         working-directory: StandardKeyBindingResponder
