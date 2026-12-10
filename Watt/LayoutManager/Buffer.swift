@@ -46,10 +46,6 @@ class Buffer {
 
     var delegates: WeakHashSet<BufferDelegate>
 
-    var data: Data {
-        Data(contents.text)
-    }
-
     convenience init() {
         self.init("", language: .plainText)
     }
