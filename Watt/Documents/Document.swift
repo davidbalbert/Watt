@@ -26,11 +26,9 @@ class Document: BaseDocument {
         true
     }
 
-    // TODO: support asyncronous saving
-    // When we do this, make sure to look at performActivity(withSynchronousWaiting:using:).
-    // See https://download.developer.apple.com/videos/wwdc_2011__hd/session_107__autosave_and_versions_in_mac_os_x_10.7_lion.m4v
+    // See write(to:ofType:) and https://download.developer.apple.com/videos/wwdc_2011__hd/session_107__autosave_and_versions_in_mac_os_x_10.7_lion.m4v
     override func canAsynchronouslyWrite(to url: URL, ofType typeName: String, for saveOperation: NSDocument.SaveOperationType) -> Bool {
-        false
+        true
     }
 
     // Called on a background thread when opening a document. See read(from:ofType:).
@@ -130,16 +128,29 @@ class Document: BaseDocument {
         }
     }
 
-    // Once we enable asyncronous writing, this will probably have to change from assumeIsolated
-    // to unsafeIgnoreActorIsolation.
+    // Because canAsynchronouslyWrite(to:ofType:for:) returns true, NSDocument usually calls this on a
+    // background thread. Before it does, it records the change count and blocks the main thread until
+    // we call unblockUserInteraction(), so it's safe to read storage here, as in read(from:ofType:).
+    //
+    // Ropes are copy-on-write, so the snapshot is O(1). Once we have it, we unblock the main thread
+    // and the user can keep editing while we write. Those edits are newer than the recorded change
+    // count, so the document stays edited after the save.
+    //
+    // If NSDocument calls this on the main thread, unblockUserInteraction() does nothing.
     override nonisolated func write(to url: URL, ofType typeName: String) throws {
-        try MainActor.assumeIsolated {
-            switch storage! {
-            case let .text(buffer):
-                try buffer.data.write(to: url, options: .atomic)
-            case .generic:
-                break
+        let text = unsafe MainActor.unsafeIgnoreActorIsolation {
+            if case let .text(buffer) = storage! {
+                buffer.text
+            } else {
+                nil as Rope?
             }
+        }
+
+        // After this line, use self only to call thread-safe NSDocument methods.
+        unblockUserInteraction()
+
+        if let text {
+            try Data(text).write(to: url, options: .atomic)
         }
     }
 
