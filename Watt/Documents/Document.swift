@@ -77,7 +77,8 @@ class Document: BaseDocument {
 
             switch (storage, isTextFile(url, typeName)) {
             case let (.text(buffer), true):
-                let string = try String(contentsOf: url)
+                var encoding: String.Encoding = .utf8
+                let string = try String(contentsOf: url, usedEncoding: &encoding)
                 buffer.replaceContents(with: string, language: type.language ?? .plainText)
             case (.text, false):
                 assertionFailure("Switching from text to generic isn't supported yet")
@@ -87,7 +88,8 @@ class Document: BaseDocument {
                 // TODO: update document view controlllers so the new file is shown
                 storage = .generic(url)
             case (nil, true):
-                let string = try String(contentsOf: url)
+                var encoding: String.Encoding = .utf8
+                let string = try String(contentsOf: url, usedEncoding: &encoding)
                 storage = .text(Buffer(string, language: type.language ?? .plainText))
             case (nil, false):
                 storage = .generic(url)

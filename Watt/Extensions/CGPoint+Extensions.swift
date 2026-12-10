@@ -7,13 +7,6 @@
 
 import CoreGraphics
 
-extension CGPoint: Hashable {
-    public func hash(into hasher: inout Hasher) {
-        hasher.combine(x)
-        hasher.combine(y)
-    }
-}
-
 extension CGPoint {
     static func + (lhs: CGPoint, rhs: CGVector) -> CGPoint {
         CGPoint(x: lhs.x + rhs.dx, y: lhs.y + rhs.dy)
