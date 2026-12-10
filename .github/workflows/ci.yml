@@ -1,0 +1,28 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+
+      - name: Run Watt tests
+        run: |
+          set -o pipefail
+          xcodebuild test \
+            -project Watt.xcodeproj \
+            -scheme WattTests \
+            -destination 'platform=macOS' \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGN_IDENTITY=-
+
+      - name: Run StandardKeyBindingResponder tests
+        working-directory: StandardKeyBindingResponder
+        run: swift test
