@@ -183,13 +183,12 @@ struct Chunk: BTreeLeaf {
 
             let rest = String(string.unicodeScalars[i...])
             string = String(string.unicodeScalars[..<i])
-            prefixCount = min(prefixCount, string.utf8.count)
-
-            b.consume(string[...])
-            let next = Chunk(rest[...], findPrefixCountUsing: &b)
-            if next.prefixCount > 0 {
-                lastCharSplits = true
-            }
+            prefixCount = findPrefixCount(in: string[...], using: &b)
+            b.consume(string[string.utf8Index(at: prefixCount)...])
+            var next = Chunk(rest[...], findPrefixCountUsing: &b)
+            // next ends where other ends.
+            next.lastCharSplits = other.lastCharSplits
+            lastCharSplits = next.prefixCount > 0
             return next
         }
     }
@@ -275,16 +274,21 @@ struct Chunk: BTreeLeaf {
             fatalError("invalid unicode scalar offsets")
         }
 
+        // A slice that includes the end of this chunk is followed by the same chunk.
+        let splits = bounds.upperBound == count && lastCharSplits
+
         if bounds.lowerBound == 0 {
             // Optimization: if we're slicing from the beginning, we can just calculate prefixCount
             // ourselves. There's no need to run the grapheme breaker at all.
             let c = min(prefixCount, bounds.upperBound)
-            return Chunk(string: String(string[start..<end]), prefixCount: c, lastCharSplits: false, breaker: breaker)
+            return Chunk(string: String(string[start..<end]), prefixCount: c, lastCharSplits: splits, breaker: breaker)
         }
 
         var b = breaker
         b.consume(string[string.startIndex..<start])
-        return Chunk(string[start..<end], findPrefixCountUsing: &b)
+        var chunk = Chunk(string[start..<end], findPrefixCountUsing: &b)
+        chunk.lastCharSplits = splits
+        return chunk
     }
 
     func isValidUnicodeScalarIndex(_ i: String.Index) -> Bool {
