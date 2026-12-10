@@ -539,4 +539,46 @@ final class SpansTests: XCTestCase {
         XCTAssertEqual(254..<258, s3.last?.range)
         XCTAssertEqual(254, s3.last?.data)
     }
+
+    // MARK: - Regression tests
+
+    func testFixupThatMakesALeafUndersizedKeepsMetadataCorrect() {
+        func leaf(_ data: [Int]) -> SpansLeaf<Int> {
+            SpansLeaf(count: data.count, spans: data.enumerated().map { Span(range: $0.offset..<($0.offset + 1), data: $0.element) })
+        }
+
+        // One leaf of 64 spans, ending with 7.
+        var lb = BTreeBuilder<Spans<Int>>()
+        lb.push(leaf: leaf((0..<63).map { $0 % 2 } + [7]))
+        var left = lb.build()
+
+        // Two leaves. The first has exactly minSize (32) spans and starts with 7.
+        var rb = BTreeBuilder<Spans<Int>>()
+        rb.push(leaf: leaf([7] + (0..<31).map { $0 % 2 + 2 }))
+        rb.push(leaf: leaf((0..<64).map { $0 % 2 + 4 }))
+        var right = rb.build()
+        XCTAssertEqual(right.root.height, 1)
+
+        // Fixup merges the two 7s, which leaves right's first leaf with 31 spans.
+        var b = BTreeBuilder<Spans<Int>>()
+        b.push(&left.root)
+        b.push(&right.root)
+        let s = b.build()
+
+        XCTAssertGreaterThan(s.root.height, 0)
+        XCTAssertEqual(s.root.count, 160)
+        XCTAssertEqual(s.count, 64 + 96 - 1)
+
+        var leafCount = 0
+        func walk(_ n: BTreeNode<SpansSummary<Int>>) {
+            if n.isLeaf {
+                leafCount += 1
+                XCTAssertFalse(n.isUndersized)
+            } else {
+                n.children.forEach(walk)
+            }
+        }
+        walk(s.root)
+        XCTAssertEqual(s.root.leafCount, leafCount)
+    }
 }

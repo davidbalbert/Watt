@@ -1385,8 +1385,8 @@ extension BTreeNodeProtocol {
 
             left.ensureUnique()
             left.storage.mutationCount &+= 1
-            defer { left.mergeUndersizedChildren() }
             defer { left.updateNonLeafMetadata() }
+            defer { left.mergeUndersizedChildren() }
 
             var (offset, more) = mutateChildren(pos, &left)
 
@@ -1396,8 +1396,8 @@ extension BTreeNodeProtocol {
 
             right.ensureUnique()
             right.storage.mutationCount &+= 1
-            defer { right.mergeUndersizedChildren() }
             defer { right.updateNonLeafMetadata() }
+            defer { right.mergeUndersizedChildren() }
 
             // handle the middle pair
             if !mutatePair(max(0, pos - offset - left.children.last!.count), &left.children[left.children.count - 1], &right.children[0]) {
@@ -1456,8 +1456,8 @@ extension BTreeNodeProtocol {
 
             n.ensureUnique()
             n.storage.mutationCount &+= 1
-            defer { n.mergeUndersizedChildren() }
             defer { n.updateNonLeafMetadata() }
+            defer { n.mergeUndersizedChildren() }
 
             var offset = 0
             for i in 0..<n.children.count {
@@ -1500,26 +1500,22 @@ extension BTreeNodeProtocol {
             assert(children[i].height == children[i+1].height)
 
             if children[i].isUndersized || children[i+1].isUndersized {
-                let bothUndersized = children[i].isUndersized && children[i+1].isUndersized
-
                 if children[i].isLeaf {
                     let other = children[i+1]
                     let newLeaf = children[i].updateLeaf { $0.pushMaybeSplitting(other: other.leaf) }
                     if let newLeaf {
-                        assert(bothUndersized)
                         children[i+1] = BTreeNode(leaf: newLeaf)
+                    } else {
+                        children.remove(at: i+1)
                     }
                 } else {
                     let (left, right) = children(merging: children[i].children, with: children[i+1].children)
                     children[i].updateChildren { $0 = left }
                     if let right {
-                        assert(bothUndersized)
                         children[i+1].updateChildren { $0 = right }
+                    } else {
+                        children.remove(at: i+1)
                     }
-                }
-
-                if !bothUndersized {
-                    children.remove(at: i+1)
                 }
 
                 continue
