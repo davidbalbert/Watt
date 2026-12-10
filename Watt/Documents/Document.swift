@@ -33,6 +33,11 @@ class Document: BaseDocument {
         false
     }
 
+    // Called on a background thread when opening a document. See read(from:ofType:).
+    nonisolated override init() {
+        super.init()
+    }
+
     convenience init(type typeName: String) throws {
         // The docs say to call super.init(typeName:), but that's a convenience initializer,
         // so we can't do it. The docs also say that super.init(typeName:) just calls the designated

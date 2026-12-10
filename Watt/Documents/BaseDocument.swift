@@ -13,6 +13,12 @@ extension Logger {
 }
 
 class BaseDocument: NSDocument {
+    // NSDocumentController calls init() on a background thread when a subclass's
+    // canConcurrentlyReadDocuments(ofType:) returns true. See Document.read(from:ofType:).
+    nonisolated override init() {
+        super.init()
+    }
+
     override func close() {
         Logger.documentLog.debug("\(self.className).close")
         super.close()

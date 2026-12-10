@@ -21,6 +21,7 @@ fileprivate let mouseEvents: [NSEvent.EventType] = [
 ]
 
 // A helper for smooth autoscrolling.
+@MainActor
 class Autoscroller {
     static var preferredFrameRateRange: CAFrameRateRange {
         // Apple recommends min=80 max=120 preferred=120 for 120 Hz displays. https://developer.apple.com/documentation/quartzcore/optimizing_promotion_refresh_rates_for_iphone_13_pro_and_ipad_pro
@@ -57,10 +58,6 @@ class Autoscroller {
         self.displayLink = view.displayLink(target: self, selector: #selector(tick(_:)))
 
         displayLink.preferredFrameRateRange = Self.preferredFrameRateRange
-    }
-
-    deinit {
-        stop()
     }
 
     func update(with event: NSEvent) {

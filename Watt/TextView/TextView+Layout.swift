@@ -134,7 +134,7 @@ extension TextView {
     }
 }
 
-extension TextView: LayoutManagerDelegate {
+extension TextView: @MainActor LayoutManagerDelegate {
     func viewportBounds(for layoutManager: LayoutManager) -> CGRect {
         textContainerVisibleRect
     }
@@ -282,7 +282,7 @@ extension TextView: NSViewLayerContentScaleDelegate {
     }
 }
 
-extension TextView: LineLayerDelegate {
+extension TextView: @MainActor LineLayerDelegate {
     func effectiveAppearance(for lineLayer: LineLayer) -> NSAppearance {
         effectiveAppearance
     }

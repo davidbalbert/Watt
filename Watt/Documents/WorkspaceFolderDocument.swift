@@ -75,7 +75,7 @@ class WorkspaceFolderDocument: BaseDocument {
         super.canClose(withDelegate: delegate, shouldClose: shouldCloseSelector, contextInfo: contextInfo)
     }
 
-    override func restoreWindow(withIdentifier identifier: NSUserInterfaceItemIdentifier, state: NSCoder, completionHandler: @escaping (NSWindow?, Error?) -> Void) {
+    override func restoreWindow(withIdentifier identifier: NSUserInterfaceItemIdentifier, state: NSCoder, completionHandler: @escaping @Sendable (NSWindow?, Error?) -> Void) {
         super.restoreWindow(withIdentifier: identifier, state: state) { window, error in
             // Workspace window identifier is unique per window to allow for persisting NSOutlineView expanded states
             // for each window. We need to make sure each restored window is using the same identifier from the
@@ -83,7 +83,8 @@ class WorkspaceFolderDocument: BaseDocument {
             //
             // TODO: This is kind of gross. It might be cleaner to roll our own NSOutlineView expanded state tracking
             // that uses NSWindow's restorable state system instead of UserDefaults.
-            window?.identifier = identifier
+            // NSDocument restores windows on the main thread.
+            MainActor.assumeIsolated { window?.identifier = identifier }
             completionHandler(window, error)}
     }
 }
