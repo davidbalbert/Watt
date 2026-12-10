@@ -403,11 +403,12 @@ extension Heights {
 
         var new = hb.build()
 
+        let count = root.count
+        let r = takeRoot()
         var b = BTreeBuilder<Heights>()
-        var r = root
-        b.push(&r, slicedBy: 0..<start)
-        b.push(&new.root)
-        b.push(&r, slicedBy: end..<r.count)
+        b.push(r, slicedBy: 0..<start)
+        b.push(new.takeRoot())
+        b.push(consume r, slicedBy: end..<count)
 
         self = b.build()
     }

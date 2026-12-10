@@ -568,11 +568,12 @@ extension AttributedSubrope {
 
         var new = sb.build()
 
-        var dup = base.spans
+        let upperBound = base.spans.upperBound
+        let old = base.spans.takeRoot()
         var b = BTreeBuilder<Spans<AttributedRope.Attributes>>()
-        b.push(&dup.root, slicedBy: 0..<range.lowerBound)
-        b.push(&new.root)
-        b.push(&dup.root, slicedBy: range.upperBound..<dup.upperBound)
+        b.push(old, slicedBy: 0..<range.lowerBound)
+        b.push(new.takeRoot())
+        b.push(consume old, slicedBy: range.upperBound..<upperBound)
 
         base.spans = b.build()
 
@@ -607,11 +608,12 @@ extension AttributedSubrope {
             }
         }
 
-        var dup = base.spans
+        let upperBound = base.spans.upperBound
+        let old = base.spans.takeRoot()
         var b = BTreeBuilder<Spans<AttributedRope.Attributes>>()
-        b.push(&dup.root, slicedBy: 0..<intRange.lowerBound)
-        b.push(&new.root)
-        b.push(&dup.root, slicedBy: intRange.upperBound..<dup.upperBound)
+        b.push(old, slicedBy: 0..<intRange.lowerBound)
+        b.push(new.takeRoot())
+        b.push(consume old, slicedBy: intRange.upperBound..<upperBound)
 
         base.spans = b.build()
 
@@ -791,13 +793,13 @@ extension AttributedRope {
 
         let replacementRange = Range(unvalidatedRange: roundedRange)
 
-        var dup = spans
-        var new = s.spans
+        let upperBound = spans.upperBound
+        let old = spans.takeRoot()
 
         var b = BTreeBuilder<Spans<AttributedRope.Attributes>>()
-        b.push(&dup.root, slicedBy: 0..<replacementRange.lowerBound)
-        b.push(&new.root)
-        b.push(&dup.root, slicedBy: replacementRange.upperBound..<spans.upperBound)
+        b.push(old, slicedBy: 0..<replacementRange.lowerBound)
+        b.push(s.spans.root)
+        b.push(consume old, slicedBy: replacementRange.upperBound..<upperBound)
 
         self.spans = b.build()
 
@@ -1006,9 +1008,8 @@ extension AttributedRope {
         }
 
         mutating func push(_ r: AttributedSubrope) {
-            var dup = r
-            rb.push(&dup.base.text, slicedBy: r.bounds)
-            sb.push(&dup.base.spans.root, slicedBy: Range(unvalidatedRange: r.bounds))
+            rb.push(r.base.text, slicedBy: r.bounds)
+            sb.push(r.base.spans.root, slicedBy: Range(unvalidatedRange: r.bounds))
         }
 
         consuming func build() -> AttributedRope {

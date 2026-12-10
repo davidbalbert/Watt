@@ -18,14 +18,19 @@ protocol BTree {
 }
 
 extension BTree {
+    // Moves the root out, leaving an empty tree, so a builder can reuse its nodes.
+    // See BTreeBuilder.push(_:slicedBy:).
+    mutating func takeRoot() -> BTreeNode<Summary> {
+        var r = BTreeNode<Summary>()
+        swap(&r, &root)
+        return r
+    }
+
     init(_ root: BTreeNode<Summary>, slicedBy range: Range<Int>) {
         assert(range.lowerBound >= 0 && range.upperBound <= root.count)
 
-        // don't mutate root
-        var r = root
-
         var b = BTreeBuilder<Self>()
-        b.push(&r, slicedBy: range)
+        b.push(root, slicedBy: range)
         self = b.build()
     }
 }
@@ -1403,14 +1408,6 @@ struct BTreeBuilder<Tree>: ~Copyable where Tree: BTree {
         stack.isEmpty
     }
 
-    // Moves node into the builder and leaves an empty node in its place. Thus
-    // the builder has the only reference and can edit the node in place.
-    mutating func push(_ node: inout Node) {
-        var n = Node()
-        swap(&n, &node)
-        pushNode(consume n)
-    }
-
     // Precondition: leaves must already be fixed up with each other.
     mutating func push<S>(leaves: S) where S: Sequence<Leaf> {
         for l in leaves {
@@ -1420,40 +1417,42 @@ struct BTreeBuilder<Tree>: ~Copyable where Tree: BTree {
         skipFixup = false
     }
 
-    // Pushes the parts of root in range, and does not change root. The pushed
-    // subtrees are shared with root. Thus the builder copies them before it edits them.
-    mutating func push(_ root: inout Node, slicedBy range: Range<Int>) {
+    // Pushes the part of root in range. Pass root with consume to let the builder
+    // edit unique subtrees in place. Shared nodes are copied before they're edited.
+    mutating func push(_ root: consuming Node, slicedBy range: Range<Int>) {
         defer { skipFixup = false }
+        pushSliced(root, range)
+    }
 
-        func helper(_ n: Node, slicedBy r: Range<Int>) {
-            if r.isEmpty {
-                return
-            }
-
-            if r == 0..<n.count {
-                pushNode(n)
-                skipFixup = true
-                return
-            }
-
-            if n.isLeaf {
-                push(leaf: n.leaf, slicedBy: r)
-                skipFixup = true
-            } else {
-                var offset = 0
-                for child in n.children {
-                    if r.upperBound <= offset {
-                        break
-                    }
-
-                    let intersection = (0..<child.count).clamped(to: r.offset(by: -offset))
-                    helper(child, slicedBy: intersection)
-                    offset += child.count
-                }
-            }
+    private mutating func pushSliced(_ n: consuming Node, _ r: Range<Int>) {
+        if r.isEmpty {
+            return
         }
 
-        helper(root, slicedBy: range)
+        if r == 0..<n.count {
+            push(n)
+            skipFixup = true
+            return
+        }
+
+        if n.isLeaf {
+            push(leaf: n.leaf, slicedBy: r)
+            skipFixup = true
+            return
+        }
+
+        // If n is unique, its children move out with a refcount of 1.
+        var children = n.takeChildren()
+        children.reverse()
+        var offset = 0
+        while offset < r.upperBound, let child = children.popLast() {
+            let range = offset..<(offset + child.count)
+            offset = range.upperBound
+            let overlap = range.clamped(to: r)
+            if !overlap.isEmpty {
+                pushSliced(consume child, overlap.offset(by: -range.lowerBound))
+            }
+        }
     }
 
     mutating func push(leaf: Leaf, slicedBy range: Range<Int>) {
@@ -1461,10 +1460,11 @@ struct BTreeBuilder<Tree>: ~Copyable where Tree: BTree {
     }
 
     mutating func push(leaf: Leaf) {
-        pushNode(Node(leaf: leaf))
+        push(Node(leaf: leaf))
     }
 
-    private mutating func pushNode(_ n: consuming Node) {
+    // Pass the tree with consume to let the builder edit it in place instead of copying it.
+    mutating func push(_ n: consuming Node) {
         #if CHECK_INVARIANTS
         defer { checkInvariants() }
         #endif
@@ -1492,8 +1492,8 @@ struct BTreeBuilder<Tree>: ~Copyable where Tree: BTree {
                         let h1 = lastNode.height, h2 = n.height
                         fixup(&lastNode, &n)
                         if h1 != lastNode.height || h2 != n.height || lastNode.isUndersized || n.isUndersized {
-                            repushNoFixup(lastNode)
-                            repushNoFixup(n)
+                            repushNoFixup(consume lastNode)
+                            repushNoFixup(consume n)
                             return
                         }
                     }
@@ -1519,8 +1519,8 @@ struct BTreeBuilder<Tree>: ~Copyable where Tree: BTree {
                         let h1 = lastNode.height, h2 = n.height
                         fixup(&lastNode, &n)
                         if h1 != lastNode.height || h2 != n.height {
-                            repushNoFixup(lastNode)
-                            repushNoFixup(n)
+                            repushNoFixup(consume lastNode)
+                            repushNoFixup(consume n)
                             return
                         }
                     }
@@ -1548,8 +1548,8 @@ struct BTreeBuilder<Tree>: ~Copyable where Tree: BTree {
                     var lastNode = popLast()!, h = lastNode.height
                     fixup(&lastNode, &n)
                     if h != lastNode.height || lastNode.height <= n.height {
-                        repushNoFixup(lastNode)
-                        repushNoFixup(n)
+                        repushNoFixup(consume lastNode)
+                        repushNoFixup(consume n)
                         return
                     }
 
@@ -1632,7 +1632,7 @@ struct BTreeBuilder<Tree>: ~Copyable where Tree: BTree {
     // If that happens, we recurisvely re-push each tree without fixing up (they're now
     // guaranteed to be fixed up relative to each other), and then bail out of the
     // original push.
-    mutating func repushNoFixup(_ n: Node) {
+    mutating func repushNoFixup(_ n: consuming Node) {
         assert(!skipFixup)
 
         // because we're in the middle of a push, it's possible the last stack is
@@ -1642,7 +1642,7 @@ struct BTreeBuilder<Tree>: ~Copyable where Tree: BTree {
             stack.removeLast()
         }
         skipFixup = true
-        pushNode(n)
+        push(n)
         skipFixup = false
     }
 
@@ -1946,15 +1946,13 @@ struct BTreeDeltaBuilder<Tree> where Tree: BTree {
 
 extension BTree {
     func applying(delta: BTreeDelta<Self>) -> Self {
-        var r = root
         var b = BTreeBuilder<Self>()
         for el in delta.elements {
             switch el {
             case let .copy(start, end):
-                b.push(&r, slicedBy: start..<end)
+                b.push(root, slicedBy: start..<end)
             case let .insert(node):
-                var n = node
-                b.push(&n)
+                b.push(node)
             }
         }
         return b.build()
