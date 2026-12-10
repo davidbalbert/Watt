@@ -840,7 +840,8 @@ fileprivate func boundary(for s: Substring, startingAt minSplit: Int) -> String.
         buf[(minSplit-1)..<maxSplit].lastIndex(of: nl)
     }
 
-    let offset = lineBoundary ?? maxSplit
+    // Split after the newline.
+    let offset = lineBoundary.map { $0 + 1 } ?? maxSplit
     let i = s.utf8Index(at: offset)
     return s.unicodeScalars._index(roundingDown: i)
 }
