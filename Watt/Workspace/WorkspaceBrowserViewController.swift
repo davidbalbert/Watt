@@ -75,16 +75,10 @@ class WorkspaceBrowserViewController: NSViewController {
         outlineView.target = self
         outlineView.action = #selector(rowClicked(_:))
 
-        // Inside a sidebar, .automatic resolves to .sourceList. Use the Finder's list style instead.
-        outlineView.style = .inset
-        outlineView.backgroundColor = .clear
-
         let scrollView = NSScrollView()
         scrollView.translatesAutoresizingMaskIntoConstraints = false
         scrollView.hasVerticalScroller = true
-        // Opaque, so the sidebar's translucent material doesn't show through.
-        scrollView.backgroundColor = .workspaceBrowserBackground
-        scrollView.drawsBackground = true
+        scrollView.drawsBackground = false
         scrollView.documentView = outlineView
 
         view.addSubview(scrollView)
