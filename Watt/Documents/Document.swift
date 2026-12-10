@@ -230,38 +230,51 @@ class Document: BaseDocument {
 
     override nonisolated func presentedItemDidChange() {
         Task { @MainActor in
-            // Very much not sure that my logic here is right. performActivity(withSyncronousWaiting:using:) is only
-            // relavant and when we start supporting asyncronous writing, and given that we're making sure that all file
-            // accesses happen on the main thread (by hopping back at the top of presentedItemDidChange()), I'm pretty
-            // sure performAsyncronousFileAccess(_:) isn't needed either.
-            //
-            // That said, this is hopefully a decent blueprint for getting started with asyncronous file writing.
+            // performActivity(withSynchronousWaiting:using:) and performAsynchronousFileAccess(_:) make the reload
+            // wait for the document's other activities and file accesses, like an async save.
             performActivity(withSynchronousWaiting: false) { [self] activityDone in
                 performAsynchronousFileAccess { [self] fileDone in
-                    defer { fileDone() }
-                    defer { activityDone() }
-
                     guard let fileURL, let fileType else {
+                        fileDone()
+                        activityDone()
                         return
                     }
 
-                    do {
-                        // TODO: it would be nice if coordinate(readingItemAt:options:) didn't block the main thread. There's
-                        // an example of how you might do that in this video at 35:07:
-                        //    https://download.developer.apple.com/videos/wwdc_2011__hd/session_107__autosave_and_versions_in_mac_os_x_10.7_lion.m4v
-                        //
-                        // I attempted to do it, but there were too many concurrency warnings and it wans't worth it.
-                        try NSFileCoordinator(filePresenter: self).coordinate(readingItemAt: fileURL, options: .withoutChanges) { actualURL in
-                            let date = try actualURL.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate!
+                    // NSDocument's completion handlers aren't Sendable, but we only call them on the main thread.
+                    nonisolated(unsafe) let fileDone = fileDone
+                    nonisolated(unsafe) let activityDone = activityDone
 
-                            if fileModificationDate == nil || date == fileModificationDate {
-                                return
+                    // Coordinating can wait on other processes, so the accessor runs on a background queue.
+                    // If the user saves while it waits, NSDocument blocks the main thread until this activity
+                    // ends, so reload with continueAsynchronousWorkOnMainThread, which runs even then. Read
+                    // access ends when the accessor returns, so wait for the reload.
+                    let intent = NSFileAccessIntent.readingIntent(with: fileURL, options: .withoutChanges)
+                    NSFileCoordinator(filePresenter: self).coordinate(with: [intent], queue: OperationQueue()) { [self] error in
+                        let reloaded = DispatchSemaphore(value: 0)
+                        continueAsynchronousWorkOnMainThread { [self] in
+                            MainActor.assumeIsolated {
+                                defer { activityDone() }
+                                defer { fileDone() }
+
+                                do {
+                                    if let error {
+                                        throw error
+                                    }
+
+                                    let date = try intent.url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate!
+
+                                    if fileModificationDate == nil || date == fileModificationDate {
+                                        return
+                                    }
+
+                                    try revert(toContentsOf: intent.url, ofType: fileType)
+                                } catch {
+                                    presentErrorAsSheet(error)
+                                }
                             }
-
-                            try revert(toContentsOf: actualURL, ofType: fileType)
+                            reloaded.signal()
                         }
-                    } catch {
-                        presentErrorAsSheet(error)
+                        reloaded.wait()
                     }
                 }
             }
