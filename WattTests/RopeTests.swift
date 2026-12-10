@@ -2513,5 +2513,41 @@ final class RopeTests: XCTestCase {
         XCTAssertEqual(r.root.height, 0)
         XCTAssertEqual(r.root.count, 1001)
     }
-}
 
+    // All nodes in a tree, with their mutationCount. Editing a node in place changes
+    // its mutationCount, and copying it gives it different storage.
+    func nodeStates(_ root: BTreeNode<RopeSummary>) -> [(ObjectIdentifier, Int)] {
+        var states: [(ObjectIdentifier, Int)] = []
+        func walk(_ n: BTreeNode<RopeSummary>) {
+            states.append((ObjectIdentifier(n.storage), n.mutationCount))
+            if !n.isLeaf {
+                n.children.forEach(walk)
+            }
+        }
+        walk(root)
+        return states
+    }
+
+    func testEditingNeverWritesToASnapshotsNodes() {
+        var g = SeededRandomNumberGenerator(seed: 4)
+        var r = Rope(String(repeating: "hello wörld 👋🏽\n", count: 5_000))
+        let snapshot = r
+        let before = nodeStates(snapshot.root)
+
+        for _ in 0..<500 {
+            let i = r.utf8.index(at: Int.random(in: 0...r.utf8.count, using: &g))
+            let j = r.unicodeScalars.index(roundingDown: i)
+            switch Int.random(in: 0..<3, using: &g) {
+            case 0: r.replaceSubrange(j..<j, with: "x")
+            case 1: r.append("y\n")
+            default:
+                let k = r.utf8.index(at: min(r.utf8.count, j.position + 200))
+                r.replaceSubrange(j..<r.unicodeScalars.index(roundingDown: k), with: "")
+            }
+        }
+
+        let after = nodeStates(snapshot.root)
+        XCTAssertEqual(before.count, after.count)
+        XCTAssert(zip(before, after).allSatisfy { $0.0 == $1.0 && $0.1 == $1.1 })
+    }
+}

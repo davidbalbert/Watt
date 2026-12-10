@@ -728,7 +728,7 @@ extension BTreeMetric<HeightsSummary> where Self == Heights.HeightsMetric {
     static var heights: Heights.HeightsMetric { Heights.HeightsMetric() }
 }
 
-struct HeightsBuilder {
+struct HeightsBuilder: ~Copyable {
     var b: BTreeBuilder<Heights>
     var leaf: HeightsLeaf
     var first: Bool
