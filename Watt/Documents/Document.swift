@@ -72,7 +72,7 @@ class Document: BaseDocument {
     // N.b. read(from:ofType:) can also be called directly on the main thread by revert(toContentsOf:ofType:),
     // which is @MainActor.
     override nonisolated func read(from url: URL, ofType typeName: String) throws {
-        try MainActor.unsafeIgnoreActorIsolation {
+        try unsafe MainActor.unsafeIgnoreActorIsolation {
             let type = UTType(typeName) ?? .data
 
             switch (storage, isTextFile(url, typeName)) {
