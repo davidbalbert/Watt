@@ -11,7 +11,7 @@ import Foundation
 
 // a rope made out of a B-tree
 // internal nodes are order 8: 4...8 children (see BTree.swift)
-// leaf nodes are order 1024: 511..<1024 elements (characters), unless it's root, then 0..<1024 (see Chunk.swift)
+// leaf nodes have 511...1024 bytes, unless it's root, then 0...1024 (see Chunk.swift)
 
 struct Rope: BTree {
     var root: BTreeNode<RopeSummary>
@@ -82,7 +82,7 @@ struct Chunk: BTreeLeaf {
 
     // measured in base units
     static let minSize = 511
-    static let maxSize = 1023
+    static let maxSize = 1024
 
     static var zero: Chunk {
         Chunk()
@@ -824,9 +824,9 @@ fileprivate func boundaryForBulkInsert(_ s: Substring) -> String.Index {
 }
 
 fileprivate func boundaryForMerge(_ s: Substring) -> String.Index {
-    // for the smallest chunk that needs splitting (n = maxSize + 1 = 1024):
-    // minSplit = max(511, 1024 - 1023) = max(511, 1) = 511
-    // maxSplit = min(1023, 1024 - 511) = min(1023, 513) = 513
+    // for the smallest chunk that needs splitting (n = maxSize + 1 = 1025):
+    // minSplit = max(511, 1025 - 1024) = max(511, 1) = 511
+    // maxSplit = min(1024, 1025 - 511) = min(1024, 514) = 514
     boundary(for: s, startingAt: max(Chunk.minSize, s.utf8.count - Chunk.maxSize))
 }
 

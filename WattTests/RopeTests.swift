@@ -94,7 +94,7 @@ final class RopeTests: XCTestCase {
     }
 
     func testSliceCombiningCharactersAtChunkBoundary() {
-        XCTAssertEqual(1023, Chunk.maxSize)
+        XCTAssertEqual(1024, Chunk.maxSize)
 
         var r = Rope(String(repeating: "a", count: 1000))
         r.append("\u{0301}" + String(repeating: "b", count: 999))
@@ -298,29 +298,30 @@ final class RopeTests: XCTestCase {
 
     func testSummarizeASCIISplit() {
         let s = "foo\n"
-        // 1024 == Chunk.maxSize + 1
-        assert(1024 % s.utf8.count == 0)
+        // 1028 is the smallest multiple of 4 greater than Chunk.maxSize
+        assert(1028 % s.utf8.count == 0)
 
-        var r = Rope(String(repeating: s, count: 256))
-        XCTAssertEqual(1024, r.root.count)
-        XCTAssertEqual(1024, r.root.summary.utf16)
-        XCTAssertEqual(1024, r.root.summary.scalars)
-        XCTAssertEqual(1024, r.root.summary.leadingChars)
-        XCTAssertEqual(256, r.root.summary.newlines)
+        var r = Rope(String(repeating: s, count: 257))
+        XCTAssertEqual(1028, r.root.count)
+        XCTAssertEqual(1028, r.root.summary.utf16)
+        XCTAssertEqual(1028, r.root.summary.scalars)
+        XCTAssertEqual(1028, r.root.summary.leadingChars)
+        XCTAssertEqual(257, r.root.summary.newlines)
 
         XCTAssertEqual(1, r.root.height)
         XCTAssertEqual(2, r.root.children.count)
 
         // This is somewhat brittle. We're assuming that when the split happens
-        // both children end up with 512 bytes. We'll see how long this holds.
+        // the first child ends up with 516 bytes and the second child ends up
+        // with 512. We'll see how long this holds.
         //
         // The split happens after the last newline in the first child.
 
-        XCTAssertEqual(512, r.root.children[0].count)
-        XCTAssertEqual(512, r.root.children[0].summary.utf16)
-        XCTAssertEqual(512, r.root.children[0].summary.scalars)
-        XCTAssertEqual(512, r.root.children[0].summary.leadingChars)
-        XCTAssertEqual(128, r.root.children[0].summary.newlines)
+        XCTAssertEqual(516, r.root.children[0].count)
+        XCTAssertEqual(516, r.root.children[0].summary.utf16)
+        XCTAssertEqual(516, r.root.children[0].summary.scalars)
+        XCTAssertEqual(516, r.root.children[0].summary.leadingChars)
+        XCTAssertEqual(129, r.root.children[0].summary.newlines)
 
         XCTAssertEqual(512, r.root.children[1].count)
         XCTAssertEqual(512, r.root.children[1].summary.utf16)
@@ -331,20 +332,20 @@ final class RopeTests: XCTestCase {
         let i = r.utf8.index(at: 511)
         r.insert(contentsOf: "e", at: i)
         // counts of the root node are incremented by 1
-        XCTAssertEqual(1025, r.root.count)
-        XCTAssertEqual(1025, r.root.summary.utf16)
-        XCTAssertEqual(1025, r.root.summary.leadingChars)
-        XCTAssertEqual(256, r.root.summary.newlines)
+        XCTAssertEqual(1029, r.root.count)
+        XCTAssertEqual(1029, r.root.summary.utf16)
+        XCTAssertEqual(1029, r.root.summary.leadingChars)
+        XCTAssertEqual(257, r.root.summary.newlines)
 
         XCTAssertEqual(1, r.root.height)
         XCTAssertEqual(2, r.root.children.count)
 
         // children[0] now has one more byte than it used to
-        XCTAssertEqual(513, r.root.children[0].count)
-        XCTAssertEqual(513, r.root.children[0].summary.utf16)
-        XCTAssertEqual(513, r.root.children[0].summary.scalars)
-        XCTAssertEqual(513, r.root.children[0].summary.leadingChars)
-        XCTAssertEqual(128, r.root.children[0].summary.newlines)
+        XCTAssertEqual(517, r.root.children[0].count)
+        XCTAssertEqual(517, r.root.children[0].summary.utf16)
+        XCTAssertEqual(517, r.root.children[0].summary.scalars)
+        XCTAssertEqual(517, r.root.children[0].summary.leadingChars)
+        XCTAssertEqual(129, r.root.children[0].summary.newlines)
 
         // children[1] remains the same
         XCTAssertEqual(512, r.root.children[1].count)
@@ -364,6 +365,22 @@ final class RopeTests: XCTestCase {
         XCTAssertEqual(2, r.root.children.count)
         XCTAssertEqual(a + "\n", r.root.children[0].leaf.string)
         XCTAssertEqual(b, r.root.children[1].leaf.string)
+    }
+
+    func testSplitInsideMultiByteScalar() {
+        // Put a 4-byte scalar at each position around the split window of a maxSize+1
+        // byte string. Splits round down to a scalar boundary, and each chunk must still
+        // have at least minSize bytes.
+        let n = Chunk.maxSize + 1
+        for i in (Chunk.minSize - 3)...(n - Chunk.minSize) {
+            let s = String(repeating: "a", count: i) + "👋" + String(repeating: "b", count: n - i - 4)
+            let r = Rope(s)
+
+            XCTAssertEqual(2, r.root.children.count)
+            XCTAssertGreaterThanOrEqual(r.root.children[0].count, Chunk.minSize, "scalar at \(i)")
+            XCTAssertGreaterThanOrEqual(r.root.children[1].count, Chunk.minSize, "scalar at \(i)")
+            XCTAssertEqual(s, String(r))
+        }
     }
 
     func testSummarizeASCIIHuge() {
@@ -479,7 +496,7 @@ final class RopeTests: XCTestCase {
     }
 
     func testSummarizeCombiningCharactersAtChunkBoundary() {
-        XCTAssertEqual(1023, Chunk.maxSize)
+        XCTAssertEqual(1024, Chunk.maxSize)
 
         var r = Rope(String(repeating: "a", count: 1000))
 
@@ -516,7 +533,7 @@ final class RopeTests: XCTestCase {
 
     // Appending a Rope directly uses an optimized code path.
     func testSummarizeCombiningCharactersAppendRopeAtChunkBoundary() {
-        XCTAssertEqual(1023, Chunk.maxSize)
+        XCTAssertEqual(1024, Chunk.maxSize)
 
         var r = Rope(String(repeating: "a", count: 1000))
 
@@ -552,7 +569,7 @@ final class RopeTests: XCTestCase {
     }
 
     func testSummarizeCombiningCharactersReplaceSubrangeAtChunkBoundary() {
-        XCTAssertEqual(1023, Chunk.maxSize)
+        XCTAssertEqual(1024, Chunk.maxSize)
 
         var r = Rope(String(repeating: "a", count: 1000))
 
@@ -590,27 +607,27 @@ final class RopeTests: XCTestCase {
 
     func testSummarizeCombiningCharactersSplit() {
         let s = "e\u{0301}\n"
-        // 1024 == Chunk.maxSize + 1
-        assert(1024 % s.utf8.count == 0)
+        // 1028 is the smallest multiple of 4 greater than Chunk.maxSize
+        assert(1028 % s.utf8.count == 0)
 
-        var r = Rope(String(repeating: s, count: 256))
-        XCTAssertEqual(1024, r.root.count)          // utf8len("e") == utf8len("\n") == 1; utf8len("´") == 2, so 256 * 4
-        XCTAssertEqual(768, r.root.summary.utf16)   // All codepoints are in the BMP, so no surrogate pairs. 3 codepoints/line.
-        XCTAssertEqual(768, r.root.summary.scalars) // 3 scalars/line
-        XCTAssertEqual(512, r.root.summary.leadingChars)   // 2 chars/line
-        XCTAssertEqual(256, r.root.summary.newlines) 
+        var r = Rope(String(repeating: s, count: 257))
+        XCTAssertEqual(1028, r.root.count)          // utf8len("e") == utf8len("\n") == 1; utf8len("´") == 2, so 257 * 4
+        XCTAssertEqual(771, r.root.summary.utf16)   // All codepoints are in the BMP, so no surrogate pairs. 3 codepoints/line.
+        XCTAssertEqual(771, r.root.summary.scalars) // 3 scalars/line
+        XCTAssertEqual(514, r.root.summary.leadingChars)   // 2 chars/line
+        XCTAssertEqual(257, r.root.summary.newlines)
 
         XCTAssertEqual(1, r.root.height)
         XCTAssertEqual(2, r.root.children.count)
 
-        // Again, this is brittle. The split may not happen at 512/512 bytes.
+        // Again, this is brittle. The split may not happen at 516/512 bytes.
         // This split happens after the last newline in the first child.
 
-        XCTAssertEqual(512, r.root.children[0].count)
-        XCTAssertEqual(384, r.root.children[0].summary.utf16)   // "é\n"*128 => 3*128
-        XCTAssertEqual(384, r.root.children[0].summary.scalars) // Same as above because all codepoints are in the BMP
-        XCTAssertEqual(256, r.root.children[0].summary.leadingChars)   // "é\n"*128 => 2*128
-        XCTAssertEqual(128, r.root.children[0].summary.newlines)
+        XCTAssertEqual(516, r.root.children[0].count)
+        XCTAssertEqual(387, r.root.children[0].summary.utf16)   // "é\n"*129 => 3*129
+        XCTAssertEqual(387, r.root.children[0].summary.scalars) // Same as above because all codepoints are in the BMP
+        XCTAssertEqual(258, r.root.children[0].summary.leadingChars)   // "é\n"*129 => 2*129
+        XCTAssertEqual(129, r.root.children[0].summary.newlines)
 
         XCTAssertEqual(512, r.root.children[1].count)
         XCTAssertEqual(384, r.root.children[1].summary.utf16)   // "é\n"*128 => 3*128
@@ -621,20 +638,20 @@ final class RopeTests: XCTestCase {
         let i = r.utf8.index(at: 511)
         r.insert(contentsOf: "a\u{0301}", at: i)
 
-        XCTAssertEqual(1027, r.root.count)           // added 3 bytes
-        XCTAssertEqual(770, r.root.summary.utf16)    // 2 UTF-16 code units, with no surrogates
-        XCTAssertEqual(770, r.root.summary.scalars)  // 2 scalars
-        XCTAssertEqual(513, r.root.summary.leadingChars)    // 1 char
-        XCTAssertEqual(256, r.root.summary.newlines) // no newlines
+        XCTAssertEqual(1031, r.root.count)           // added 3 bytes
+        XCTAssertEqual(773, r.root.summary.utf16)    // 2 UTF-16 code units, with no surrogates
+        XCTAssertEqual(773, r.root.summary.scalars)  // 2 scalars
+        XCTAssertEqual(515, r.root.summary.leadingChars)    // 1 char
+        XCTAssertEqual(257, r.root.summary.newlines) // no newlines
 
         XCTAssertEqual(1, r.root.height)
         XCTAssertEqual(2, r.root.children.count)
 
-        XCTAssertEqual(515, r.root.children[0].count)            // added 3 bytes
-        XCTAssertEqual(386, r.root.children[0].summary.utf16)    // 2 UTF-16 code units, with no surrogates
-        XCTAssertEqual(386, r.root.children[0].summary.scalars)  // 2 scalars
-        XCTAssertEqual(257, r.root.children[0].summary.leadingChars)    // 1 char
-        XCTAssertEqual(128, r.root.children[0].summary.newlines) // no newlines
+        XCTAssertEqual(519, r.root.children[0].count)            // added 3 bytes
+        XCTAssertEqual(389, r.root.children[0].summary.utf16)    // 2 UTF-16 code units, with no surrogates
+        XCTAssertEqual(389, r.root.children[0].summary.scalars)  // 2 scalars
+        XCTAssertEqual(259, r.root.children[0].summary.leadingChars)    // 1 char
+        XCTAssertEqual(129, r.root.children[0].summary.newlines) // no newlines
 
         // children[1] remains the same
         XCTAssertEqual(512, r.root.children[1].count)
@@ -704,26 +721,26 @@ final class RopeTests: XCTestCase {
 
     func testSummarizeOutsideBMPSplit() {
         let s = "🙋" // U+1F64B HAPPY PERSON RAISING ONE HAND
-        // 1024 == Chunk.maxSize + 1
-        assert(1024 % s.utf8.count == 0)
+        // 1028 is the smallest multiple of 4 greater than Chunk.maxSize
+        assert(1028 % s.utf8.count == 0)
 
-        var r = Rope(String(repeating: s, count: 256))
-        XCTAssertEqual(1024, r.root.count)
-        XCTAssertEqual(512, r.root.summary.utf16)
-        XCTAssertEqual(256, r.root.summary.scalars)
-        XCTAssertEqual(256, r.root.summary.leadingChars)
+        var r = Rope(String(repeating: s, count: 257))
+        XCTAssertEqual(1028, r.root.count)
+        XCTAssertEqual(514, r.root.summary.utf16)
+        XCTAssertEqual(257, r.root.summary.scalars)
+        XCTAssertEqual(257, r.root.summary.leadingChars)
         XCTAssertEqual(0, r.root.summary.newlines)
 
         XCTAssertEqual(1, r.root.height)
         XCTAssertEqual(2, r.root.children.count)
 
-        // This time, the split happens at 512/512 because there are
+        // This time, the split happens at 516/512 because there are
         // no newlines.
 
-        XCTAssertEqual(512, r.root.children[0].count)
-        XCTAssertEqual(256, r.root.children[0].summary.utf16)
-        XCTAssertEqual(128, r.root.children[0].summary.scalars)
-        XCTAssertEqual(128, r.root.children[0].summary.leadingChars)
+        XCTAssertEqual(516, r.root.children[0].count)
+        XCTAssertEqual(258, r.root.children[0].summary.utf16)
+        XCTAssertEqual(129, r.root.children[0].summary.scalars)
+        XCTAssertEqual(129, r.root.children[0].summary.leadingChars)
         XCTAssertEqual(0, r.root.children[0].summary.newlines)
 
         XCTAssertEqual(512, r.root.children[1].count)
@@ -732,22 +749,22 @@ final class RopeTests: XCTestCase {
         XCTAssertEqual(128, r.root.children[1].summary.leadingChars)
         XCTAssertEqual(0, r.root.children[1].summary.newlines)
 
-        let i = r.utf8.index(at: 512)
+        let i = r.utf8.index(at: 516)
         r.insert(contentsOf: "🏻", at: i) // U+1F3FB EMOJI MODIFIER FITZPATRICK TYPE-1
 
-        XCTAssertEqual(1028, r.root.count)          // added 4 bytes
-        XCTAssertEqual(514, r.root.summary.utf16)   // 2 UTF-16 code units (one surrogate pair)
-        XCTAssertEqual(257, r.root.summary.scalars) // 1 scalar
-        XCTAssertEqual(256, r.root.summary.leadingChars)   // 0 chars (combined with previous)
+        XCTAssertEqual(1032, r.root.count)          // added 4 bytes
+        XCTAssertEqual(516, r.root.summary.utf16)   // 2 UTF-16 code units (one surrogate pair)
+        XCTAssertEqual(258, r.root.summary.scalars) // 1 scalar
+        XCTAssertEqual(257, r.root.summary.leadingChars)   // 0 chars (combined with previous)
         XCTAssertEqual(0, r.root.summary.newlines)  // 0 newlines
 
         XCTAssertEqual(1, r.root.height)
         XCTAssertEqual(2, r.root.children.count)
 
-        XCTAssertEqual(516, r.root.children[0].count)           // added 4 bytes
-        XCTAssertEqual(258, r.root.children[0].summary.utf16)   // 2 UTF-16 code units (one surrogate pair)
-        XCTAssertEqual(129, r.root.children[0].summary.scalars) // 1 scalar
-        XCTAssertEqual(128, r.root.children[0].summary.leadingChars)   // 0 chars (combined with previous)
+        XCTAssertEqual(520, r.root.children[0].count)           // added 4 bytes
+        XCTAssertEqual(260, r.root.children[0].summary.utf16)   // 2 UTF-16 code units (one surrogate pair)
+        XCTAssertEqual(130, r.root.children[0].summary.scalars) // 1 scalar
+        XCTAssertEqual(129, r.root.children[0].summary.leadingChars)   // 0 chars (combined with previous)
         XCTAssertEqual(0, r.root.children[0].summary.newlines)  // 0 newlines
 
         // children[1] remains the same
@@ -2015,9 +2032,9 @@ final class RopeTests: XCTestCase {
         let r = Rope(String(repeating: "abc", count: 1000))
         XCTAssertEqual(r.count, 3000)
         XCTAssertEqual(3, r.root.leafCount)
-        XCTAssertEqual(1023, r.root.children[0].count)
-        XCTAssertEqual(1023, r.root.children[1].count)
-        XCTAssertEqual(954, r.root.children[2].count)
+        XCTAssertEqual(1024, r.root.children[0].count)
+        XCTAssertEqual(1024, r.root.children[1].count)
+        XCTAssertEqual(952, r.root.children[2].count)
         
         // Slice within a single chunk
         var subrope = r[r.index(at: 50)..<r.index(at: 100)]
@@ -2034,11 +2051,11 @@ final class RopeTests: XCTestCase {
         XCTAssertEqual("c" + String(repeating: "abc", count: 499) + "ab", s)
 
         // Slice the entirety of chunks 1 and 2
-        subrope = r[r.index(at: 1023)..<r.index(at: 3000)]
+        subrope = r[r.index(at: 1024)..<r.index(at: 3000)]
         s = String(subrope)
 
-        XCTAssertEqual(1977, s.count)
-        XCTAssertEqual(String(repeating: "abc", count: 659) , s)
+        XCTAssertEqual(1976, s.count)
+        XCTAssertEqual("bc" + String(repeating: "abc", count: 658), s)
 
         // Slice the whole Rope
         subrope = r[r.index(at: 0)..<r.index(at: 3000)]
@@ -2051,7 +2068,7 @@ final class RopeTests: XCTestCase {
     // MARK: - Deltas
 
     func testDeltaSummarizeCombiningCharactersAtChunkBoundary() {
-        XCTAssertEqual(1023, Chunk.maxSize)
+        XCTAssertEqual(1024, Chunk.maxSize)
 
         var r = Rope(String(repeating: "a", count: 1000))
 
@@ -2093,7 +2110,7 @@ final class RopeTests: XCTestCase {
     }
 
     func testDeltaSliceCombiningCharactersAtChunkBoundary() {
-        XCTAssertEqual(1023, Chunk.maxSize)
+        XCTAssertEqual(1024, Chunk.maxSize)
 
         var r = Rope(String(repeating: "a", count: 1000))
         r.append("\u{0301}" + String(repeating: "b", count: 999))
@@ -2210,27 +2227,27 @@ final class RopeTests: XCTestCase {
     }
 
     func testReadCharacterAtLeafBoundary() {
-        let s = String(repeating: "a", count: 1023) + String(repeating: "b", count: 1023)
+        let s = String(repeating: "a", count: 1024) + String(repeating: "b", count: 1024)
         let r = Rope(s)
 
         XCTAssertEqual(1, r.root.height)
         XCTAssertEqual(2, r.root.children.count)
-        XCTAssertEqual(1023, r.root.children[0].count)
-        XCTAssertEqual(1023, r.root.children[1].count)
+        XCTAssertEqual(1024, r.root.children[0].count)
+        XCTAssertEqual(1024, r.root.children[1].count)
         // This shouldn't crash
-        XCTAssertEqual("a", r[1022])
+        XCTAssertEqual("a", r[1023])
     }
 
     func testReadCharacterAtEnd() {
-        let s = String(repeating: "a", count: 1023) + String(repeating: "b", count: 1023)
+        let s = String(repeating: "a", count: 1024) + String(repeating: "b", count: 1024)
         let r = Rope(s)
 
         XCTAssertEqual(1, r.root.height)
         XCTAssertEqual(2, r.root.children.count)
-        XCTAssertEqual(1023, r.root.children[0].count)
-        XCTAssertEqual(1023, r.root.children[1].count)
+        XCTAssertEqual(1024, r.root.children[0].count)
+        XCTAssertEqual(1024, r.root.children[1].count)
         // This shouldn't crash
-        XCTAssertEqual("b", r[2045])
+        XCTAssertEqual("b", r[2047])
     }
 
     func testReadLastLineInChunkWhereChunkEndsInNewlineAndIsNotTheLastChunk() {

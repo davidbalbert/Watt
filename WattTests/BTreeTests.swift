@@ -182,15 +182,15 @@ final class BTreeTests: XCTestCase {
         XCTAssertEqual(1, r.root.height)
         XCTAssertEqual(3, r.root.children.count)
 
+        // 1023, not 1024 because boundary(for:startingAt:) rounds down to the nearest unicode scalar
+        // and because \u{0301} is 2 bytes, the 1024th byte would split the scalar.
         XCTAssertEqual(1023, r.root.children[0].leaf.count)
-        // 1022, not 1023 because boundary(for:startingAt:) rounds down to the nearest unicode scalar
-        // and because \u{0301} is 2 bytes, the 1023rd byte would split the scalar.
-        XCTAssertEqual(1022, r.root.children[1].leaf.count)
-        XCTAssertEqual(956, r.root.children[2].leaf.count)
+        XCTAssertEqual(1024, r.root.children[1].leaf.count)
+        XCTAssertEqual(954, r.root.children[2].leaf.count)
 
         XCTAssertEqual(r.root.children[0].leaf.string, "e" + String(repeating: "\u{0301}", count: 511))
-        XCTAssertEqual(r.root.children[1].leaf.string, String(repeating: "\u{0301}", count: 511))
-        XCTAssertEqual(r.root.children[2].leaf.string, String(repeating: "\u{0301}", count: 478))
+        XCTAssertEqual(r.root.children[1].leaf.string, String(repeating: "\u{0301}", count: 512))
+        XCTAssertEqual(r.root.children[2].leaf.string, String(repeating: "\u{0301}", count: 477))
 
         XCTAssertEqual(1, r.count) // a single character
 
