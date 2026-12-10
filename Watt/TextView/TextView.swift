@@ -7,7 +7,7 @@
 
 import Cocoa
 
-class TextView: NSView, ClipViewDelegate {
+class TextView: NSView, @MainActor ClipViewDelegate {
     override var isFlipped: Bool {
         true
     }

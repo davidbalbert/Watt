@@ -474,7 +474,7 @@ extension WorkspaceBrowserViewController: NSMenuItemValidation {
     }
 }
 
-extension WorkspaceBrowserViewController: WorkspaceDelegate {
+extension WorkspaceBrowserViewController: @MainActor WorkspaceDelegate {
     func workspaceDidChange(_ workspace: Workspace) {
         if skipWorkspaceDidChange {
             return
@@ -483,7 +483,7 @@ extension WorkspaceBrowserViewController: WorkspaceDelegate {
     }
 }
 
-extension WorkspaceBrowserViewController: DirentTextFieldDelegate {
+extension WorkspaceBrowserViewController: @MainActor DirentTextFieldDelegate {
     func textFieldDidBecomeFirstResponder(_ textField: DirentTextField) {
         guard let dirent = dirent(for: textField) else {
             return

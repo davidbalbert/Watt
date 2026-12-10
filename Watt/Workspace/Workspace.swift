@@ -181,6 +181,9 @@ class Workspace {
 
         let urls = try await withThrowingTaskGroup(of: [URL].self) { group in
             for receiver in filePromiseReceivers {
+                // The child tasks also run on the main actor, so receiver stays there. Swift
+                // can't see that through the task group's sending closure.
+                nonisolated(unsafe) let receiver = receiver
                 group.addTask { @MainActor in
                     let urls = try await receiver.receivePromisedFiles(atDestination: targetDirectoryURL, operationQueue: self.fileQueue)
                     for url in urls {
