@@ -2217,6 +2217,44 @@ final class RopeTests: XCTestCase {
 
     // MARK: - Regression tests
 
+    func testChunkSplitInPushMaybeSplittingKeepsLastCharSplitsCorrect() {
+        // left's lastCharSplits is stale, as it is for the last chunk of a slice.
+        var left = Chunk(string: String(repeating: "a", count: 600), prefixCount: 0, lastCharSplits: true, breaker: Rope.GraphemeBreaker())
+        let right = Chunk(string: String(repeating: "b", count: 600), prefixCount: 0, lastCharSplits: true, breaker: Rope.GraphemeBreaker())
+
+        let next = left.pushMaybeSplitting(other: right)!
+
+        // The new seam is between two ASCII characters.
+        XCTAssertFalse(left.lastCharSplits)
+        // next ends where right ends.
+        XCTAssertTrue(next.lastCharSplits)
+    }
+
+    func testChunkSplitInPushMaybeSplittingKeepsPrefixCountCorrect() {
+        // All of left and the start of right continue a grapheme that starts with
+        // an "e" in the chunk before left, so after the split, left has no break.
+        var br = Rope.GraphemeBreaker()
+        br.consume("e"[...])
+        var left = Chunk(String(repeating: "\u{0301}", count: 200)[...], findPrefixCountUsing: &br)
+        XCTAssertEqual(400, left.prefixCount)
+        let right = Chunk(string: String(repeating: "\u{0301}", count: 300) + String(repeating: "x", count: 400), prefixCount: 600, lastCharSplits: false, breaker: Rope.GraphemeBreaker())
+
+        let next = left.pushMaybeSplitting(other: right)!
+
+        XCTAssertEqual(888, left.string.utf8.count)
+        XCTAssertEqual(888, left.prefixCount)
+        XCTAssertEqual(112, next.prefixCount)
+    }
+
+    func testSlicingChunkThroughItsEndKeepsLastCharSplits() {
+        let c = Chunk(string: String(repeating: "a", count: 600), prefixCount: 0, lastCharSplits: true, breaker: Rope.GraphemeBreaker())
+
+        XCTAssertTrue(c[0..<600].lastCharSplits)
+        XCTAssertTrue(c[10..<600].lastCharSplits)
+        XCTAssertFalse(c[0..<590].lastCharSplits)
+        XCTAssertFalse(c[10..<590].lastCharSplits)
+    }
+
     func testConvertMultiChunkRopeToStringAsSequence() {
         let s = String(repeating: "a", count: 1023) + String(repeating: "b", count: 1023)
         let r = Rope(s)
