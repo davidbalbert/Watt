@@ -2220,6 +2220,23 @@ final class RopeTests: XCTestCase {
 
     // MARK: - Regression tests
 
+    func testConcatenatingOntoAChunkWhoseBoundariesAllMoveKeepsAllText() {
+        // right starts with 1,600 bytes of flags, more than one chunk. A regional
+        // indicator before right moves every flag boundary in right's first chunk, so
+        // the seam's fixup must continue into the next chunk.
+        let flags = String(repeating: "🇺🇸", count: 200)
+        let tail = String(repeating: "b", count: 3_000)
+        let left = Rope("🇺")
+        let right = Rope(flags + tail)
+        XCTAssertGreaterThan(right.root.height, 0)
+
+        let r = left + right
+        let expected = "🇺" + flags + tail
+        XCTAssertEqual(String(r), expected)
+        XCTAssertEqual(r.utf8.count, expected.utf8.count)
+        XCTAssertEqual(r.count, expected.count)
+    }
+
     func testChunkSplitInPushMaybeSplittingKeepsLastCharSplitsCorrect() {
         // left's lastCharSplits is stale, as it is for the last chunk of a slice.
         var left = Chunk(string: String(repeating: "a", count: 600), prefixCount: 0, lastCharSplits: true, breaker: Rope.GraphemeBreaker())
