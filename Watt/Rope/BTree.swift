@@ -1734,7 +1734,15 @@ struct BTreeBuilder<Tree> where Tree: BTree {
 
                     let childRange = 0..<n.children[i].count
                     let intersection = childRange.clamped(to: r.offset(by: -offset))
-                    helper(&n.children[i], slicedBy: intersection, isUnique: isUnique)
+                    if isUnique {
+                        helper(&n.children[i], slicedBy: intersection, isUnique: true)
+                    } else {
+                        // Don't pass &n.children[i] directly. Array's _modify can replace
+                        // n.storage.children's buffer while another thread reads that same field,
+                        // even if helper never changes the child.
+                        var child = n.children[i]
+                        helper(&child, slicedBy: intersection, isUnique: false)
+                    }
                     offset += n.children[i].count
                 }
             }
