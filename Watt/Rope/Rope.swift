@@ -64,9 +64,8 @@ struct RopeSummary: BTreeSummary {
         self.leadingChars = chunk.leadingBoundaryCount
         self.trailingChars = chunk.trailingBoundaryCount
 
-        self.newlines = chunk.string.withExistingUTF8 { buf in
-            countNewlines(in: buf[...])
-        }
+        let span = chunk.string.utf8.span
+        self.newlines = span.count(of: UInt8(ascii: "\n"), in: span.indices)
     }
 }
 
@@ -661,14 +660,13 @@ extension Rope {
         func convertToBaseUnits(_ measuredUnits: Int, in chunk: Chunk, edge: BTreeMetricEdge) -> Int {
             let nl = UInt8(ascii: "\n")
 
+            let span = chunk.string.utf8.span
             var offset = 0
             var count = 0
-            chunk.string.withExistingUTF8 { buf in
-                while count < measuredUnits {
-                    precondition(offset < buf.count)
-                    offset = buf[offset...].firstIndex(of: nl)! + 1
-                    count += 1
-                }
+            while count < measuredUnits {
+                precondition(offset < span.count)
+                offset = span.firstIndex(of: nl, in: offset..<span.count)! + 1
+                count += 1
             }
 
             // The above code calculates the offset one byte after the Nth newline.
@@ -680,12 +678,11 @@ extension Rope {
         }
 
         func convertToMeasuredUnits(_ baseUnits: Int, in chunk: Chunk, edge: BTreeMetricEdge) -> Int {
-            return chunk.string.withExistingUTF8 { buf in
-                precondition(baseUnits <= buf.count)
-                let delta = edge == .leading ? 1 : 0
-                let end = Swift.min(baseUnits+delta, buf.count)
-                return countNewlines(in: buf[..<end])
-            }
+            let span = chunk.string.utf8.span
+            precondition(baseUnits <= span.count)
+            let delta = edge == .leading ? 1 : 0
+            let end = Swift.min(baseUnits+delta, span.count)
+            return span.count(of: UInt8(ascii: "\n"), in: 0..<end)
         }
 
         func isBoundary(_ offset: Int, in chunk: Chunk, edge: BTreeMetricEdge) -> Bool {
@@ -693,13 +690,12 @@ extension Rope {
             precondition(offset < chunk.count || (edge == .trailing && offset == chunk.count))
 
             let nl = UInt8(ascii: "\n")
-            return chunk.string.withExistingUTF8 { buf in
-                switch edge {
-                case .leading:
-                    buf[offset] == nl
-                case .trailing:
-                    buf[offset - 1] == nl
-                }
+            let span = chunk.string.utf8.span
+            switch edge {
+            case .leading:
+                return span[offset] == nl
+            case .trailing:
+                return span[offset - 1] == nl
             }
         }
 
@@ -707,13 +703,12 @@ extension Rope {
             precondition(offset > 0 && offset <= chunk.count)
 
             let nl = UInt8(ascii: "\n")
-            return chunk.string.withExistingUTF8 { buf in
-                switch edge {
-                case .leading:
-                    buf[..<offset].lastIndex(of: nl)
-                case .trailing:
-                    buf[..<(offset - 1)].lastIndex(of: nl).map { $0 + 1 }
-                }
+            let span = chunk.string.utf8.span
+            switch edge {
+            case .leading:
+                return span.lastIndex(of: nl, in: 0..<offset)
+            case .trailing:
+                return span.lastIndex(of: nl, in: 0..<(offset - 1)).map { $0 + 1 }
             }
         }
 
@@ -721,13 +716,12 @@ extension Rope {
             precondition(offset >= 0 && offset < chunk.count)
 
             let nl = UInt8(ascii: "\n")
-            return chunk.string.withExistingUTF8 { buf in
-                switch edge {
-                case .leading:
-                    buf[(offset+1)...].firstIndex(of: nl)
-                case .trailing:
-                    buf[offset...].firstIndex(of: nl).map { $0 + 1 }
-                }
+            let span = chunk.string.utf8.span
+            switch edge {
+            case .leading:
+                return span.firstIndex(of: nl, in: (offset+1)..<span.count)
+            case .trailing:
+                return span.firstIndex(of: nl, in: offset..<span.count).map { $0 + 1 }
             }
         }
 
@@ -840,9 +834,7 @@ fileprivate func boundary(for s: Substring, startingAt minSplit: Int) -> String.
     precondition(minSplit >= 1 && maxSplit <= s.utf8.count)
 
     let nl = UInt8(ascii: "\n")
-    let lineBoundary = s.withExistingUTF8 { buf in
-        buf[(minSplit-1)..<maxSplit].lastIndex(of: nl)
-    }
+    let lineBoundary = s.utf8.span.lastIndex(of: nl, in: (minSplit-1)..<maxSplit)
 
     // Split after the newline.
     let offset = lineBoundary.map { $0 + 1 } ?? maxSplit
@@ -1804,9 +1796,7 @@ extension Data {
     init(_ rope: Rope) {
         self.init(capacity: rope.utf8.count)
         for chunk in rope.root.leaves {
-            chunk.string.withExistingUTF8 { p in
-                append(p.baseAddress!, count: p.count)
-            }
+            append(contentsOf: chunk.string.utf8)
         }
     }
 }
@@ -1927,15 +1917,26 @@ extension CFRange {
 
 // MARK: - Helpers
 
-fileprivate func countNewlines(in buf: Slice<UnsafeBufferPointer<UInt8>>) -> Int {
-    let nl = UInt8(ascii: "\n")
-    var count = 0
-
-    for b in buf {
-        if b == nl {
-            count += 1
+fileprivate extension Swift.Span<UInt8> {
+    func firstIndex(of byte: UInt8, in range: Range<Int>) -> Int? {
+        for i in range where self[i] == byte {
+            return i
         }
+        return nil
     }
 
-    return count
+    func lastIndex(of byte: UInt8, in range: Range<Int>) -> Int? {
+        for i in range.reversed() where self[i] == byte {
+            return i
+        }
+        return nil
+    }
+
+    func count(of byte: UInt8, in range: Range<Int>) -> Int {
+        var count = 0
+        for i in range where self[i] == byte {
+            count += 1
+        }
+        return count
+    }
 }
