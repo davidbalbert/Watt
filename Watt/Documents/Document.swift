@@ -222,30 +222,50 @@ class Document: BaseDocument {
             // wait for the document's other activities and file accesses, like an async save.
             performActivity(withSynchronousWaiting: false) { [self] activityDone in
                 performAsynchronousFileAccess { [self] fileDone in
-                    defer { fileDone() }
-                    defer { activityDone() }
-
                     guard let fileURL, let fileType else {
+                        fileDone()
+                        activityDone()
                         return
                     }
 
-                    do {
-                        // TODO: it would be nice if coordinate(readingItemAt:options:) didn't block the main thread. There's
-                        // an example of how you might do that in this video at 35:07:
-                        //    https://download.developer.apple.com/videos/wwdc_2011__hd/session_107__autosave_and_versions_in_mac_os_x_10.7_lion.m4v
-                        //
-                        // I attempted to do it, but there were too many concurrency warnings and it wans't worth it.
-                        try NSFileCoordinator(filePresenter: self).coordinate(readingItemAt: fileURL, options: .withoutChanges) { actualURL in
-                            let date = try actualURL.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate!
+                    // It's safe to capture these non-Sendable handlers because the background queue
+                    // only passes them back to the main thread, where we call each one exactly once.
+                    nonisolated(unsafe) let fileDone = fileDone
+                    nonisolated(unsafe) let activityDone = activityDone
 
-                            if fileModificationDate == nil || date == fileModificationDate {
-                                return
+                    // A save can block the main thread until this activity ends.
+                    // continueAsynchronousWorkOnMainThread can run the reload even then.
+                    let intent = NSFileAccessIntent.readingIntent(with: fileURL, options: .withoutChanges)
+                    NSFileCoordinator(filePresenter: self).coordinate(with: [intent], queue: OperationQueue()) { [self] error in
+                        let reloaded = DispatchSemaphore(value: 0)
+                        continueAsynchronousWorkOnMainThread { [self] in
+                            // AppKit always runs this block on the main thread, but doesn't annotate it @MainActor.
+                            MainActor.assumeIsolated {
+                                do {
+                                    if let error {
+                                        throw error
+                                    }
+
+                                    var url = intent.url
+                                    url.removeCachedResourceValue(forKey: .contentModificationDateKey)
+                                    if let date = try url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
+                                       let fileModificationDate, date != fileModificationDate {
+                                        try revert(toContentsOf: url, ofType: fileType)
+                                    }
+
+                                    fileDone()
+                                    activityDone()
+                                } catch {
+                                    fileDone()
+                                    activityDone()
+                                    presentErrorAsSheet(error)
+                                }
                             }
-
-                            try revert(toContentsOf: actualURL, ofType: fileType)
+                            reloaded.signal()
                         }
-                    } catch {
-                        presentErrorAsSheet(error)
+                        // Returning from this closure ends coordinated access. Without the wait,
+                        // another writer could change the file before the main thread reads it.
+                        reloaded.wait()
                     }
                 }
             }
