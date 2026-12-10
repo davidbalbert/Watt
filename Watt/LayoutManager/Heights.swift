@@ -763,16 +763,3 @@ struct HeightsBuilder {
         return heights
     }
 }
-
-fileprivate func countNewlines(in buf: UnsafeBufferPointer<UInt8>) -> Int {
-    let nl = UInt8(ascii: "\n")
-    var count = 0
-
-    for b in buf {
-        if b == nl {
-            count += 1
-        }
-    }
-
-    return count
-}
