@@ -22,7 +22,6 @@ fileprivate let mouseEvents: [NSEvent.EventType] = [
 
 // A helper for smooth autoscrolling.
 class Autoscroller {
-    // TODO: for whatever reason, I'm not actually able to get 120 Hz working on my M1 MacBook Pro. Investigate.
     static var preferredFrameRateRange: CAFrameRateRange {
         // Apple recommends min=80 max=120 preferred=120 for 120 Hz displays. https://developer.apple.com/documentation/quartzcore/optimizing_promotion_refresh_rates_for_iphone_13_pro_and_ipad_pro
 
