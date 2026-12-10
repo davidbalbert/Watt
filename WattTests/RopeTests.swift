@@ -312,22 +312,21 @@ final class RopeTests: XCTestCase {
         XCTAssertEqual(2, r.root.children.count)
 
         // This is somewhat brittle. We're assuming that when the split happens
-        // the first child ends up with 511 bytes and the second child ends up
-        // with 513. We'll see how long this holds.
+        // both children end up with 512 bytes. We'll see how long this holds.
         //
-        // The split puts a newline at the beginning of the second child.
+        // The split happens after the last newline in the first child.
 
-        XCTAssertEqual(511, r.root.children[0].count)
-        XCTAssertEqual(511, r.root.children[0].summary.utf16)
-        XCTAssertEqual(511, r.root.children[0].summary.scalars)
-        XCTAssertEqual(511, r.root.children[0].summary.leadingChars)
-        XCTAssertEqual(127, r.root.children[0].summary.newlines)
+        XCTAssertEqual(512, r.root.children[0].count)
+        XCTAssertEqual(512, r.root.children[0].summary.utf16)
+        XCTAssertEqual(512, r.root.children[0].summary.scalars)
+        XCTAssertEqual(512, r.root.children[0].summary.leadingChars)
+        XCTAssertEqual(128, r.root.children[0].summary.newlines)
 
-        XCTAssertEqual(513, r.root.children[1].count)
-        XCTAssertEqual(513, r.root.children[1].summary.utf16)
-        XCTAssertEqual(513, r.root.children[1].summary.scalars)
-        XCTAssertEqual(513, r.root.children[1].summary.leadingChars)
-        XCTAssertEqual(129, r.root.children[1].summary.newlines)
+        XCTAssertEqual(512, r.root.children[1].count)
+        XCTAssertEqual(512, r.root.children[1].summary.utf16)
+        XCTAssertEqual(512, r.root.children[1].summary.scalars)
+        XCTAssertEqual(512, r.root.children[1].summary.leadingChars)
+        XCTAssertEqual(128, r.root.children[1].summary.newlines)
 
         let i = r.utf8.index(at: 511)
         r.insert(contentsOf: "e", at: i)
@@ -341,18 +340,30 @@ final class RopeTests: XCTestCase {
         XCTAssertEqual(2, r.root.children.count)
 
         // children[0] now has one more byte than it used to
-        XCTAssertEqual(512, r.root.children[0].count)
-        XCTAssertEqual(512, r.root.children[0].summary.utf16)
-        XCTAssertEqual(512, r.root.children[0].summary.scalars)
-        XCTAssertEqual(512, r.root.children[0].summary.leadingChars)
-        XCTAssertEqual(127, r.root.children[0].summary.newlines)
+        XCTAssertEqual(513, r.root.children[0].count)
+        XCTAssertEqual(513, r.root.children[0].summary.utf16)
+        XCTAssertEqual(513, r.root.children[0].summary.scalars)
+        XCTAssertEqual(513, r.root.children[0].summary.leadingChars)
+        XCTAssertEqual(128, r.root.children[0].summary.newlines)
 
         // children[1] remains the same
-        XCTAssertEqual(513, r.root.children[1].count)
-        XCTAssertEqual(513, r.root.children[1].summary.utf16)
-        XCTAssertEqual(513, r.root.children[1].summary.scalars)
-        XCTAssertEqual(513, r.root.children[1].summary.leadingChars)
-        XCTAssertEqual(129, r.root.children[1].summary.newlines)
+        XCTAssertEqual(512, r.root.children[1].count)
+        XCTAssertEqual(512, r.root.children[1].summary.utf16)
+        XCTAssertEqual(512, r.root.children[1].summary.scalars)
+        XCTAssertEqual(512, r.root.children[1].summary.leadingChars)
+        XCTAssertEqual(128, r.root.children[1].summary.newlines)
+    }
+
+    func testSplitAfterNewlineAtStartOfSplitWindow() {
+        // A split after a newline at offset minSize-1 is the earliest split that keeps
+        // minSize bytes or more in the first chunk.
+        let a = String(repeating: "a", count: Chunk.minSize - 1)
+        let b = String(repeating: "b", count: Chunk.maxSize + 1 - Chunk.minSize)
+        let r = Rope(a + "\n" + b)
+
+        XCTAssertEqual(2, r.root.children.count)
+        XCTAssertEqual(a + "\n", r.root.children[0].leaf.string)
+        XCTAssertEqual(b, r.root.children[1].leaf.string)
     }
 
     func testSummarizeASCIIHuge() {
@@ -592,20 +603,20 @@ final class RopeTests: XCTestCase {
         XCTAssertEqual(1, r.root.height)
         XCTAssertEqual(2, r.root.children.count)
 
-        // Again, this is brittle. The split may not happen at 511/513 bytes.
-        // This split puts a newline at the beginning of the second child.
+        // Again, this is brittle. The split may not happen at 512/512 bytes.
+        // This split happens after the last newline in the first child.
 
-        XCTAssertEqual(511, r.root.children[0].count)
-        XCTAssertEqual(383, r.root.children[0].summary.utf16)   // "é\n"*127 + "é" => 3*127 + 2
-        XCTAssertEqual(383, r.root.children[0].summary.scalars) // Same as above because all codepoints are in the BMP
-        XCTAssertEqual(255, r.root.children[0].summary.leadingChars)   // "é\n"*127 + "é" => 2*127 + 1
-        XCTAssertEqual(127, r.root.children[0].summary.newlines)
+        XCTAssertEqual(512, r.root.children[0].count)
+        XCTAssertEqual(384, r.root.children[0].summary.utf16)   // "é\n"*128 => 3*128
+        XCTAssertEqual(384, r.root.children[0].summary.scalars) // Same as above because all codepoints are in the BMP
+        XCTAssertEqual(256, r.root.children[0].summary.leadingChars)   // "é\n"*128 => 2*128
+        XCTAssertEqual(128, r.root.children[0].summary.newlines)
 
-        XCTAssertEqual(513, r.root.children[1].count)
-        XCTAssertEqual(385, r.root.children[1].summary.utf16)   // "\n" + "é\n"*128 => 1 + 3*128
-        XCTAssertEqual(385, r.root.children[1].summary.scalars) // Same as above because all codepoints are in the BMP
-        XCTAssertEqual(257, r.root.children[1].summary.leadingChars)   // "\n" + "é\n"*128 => 1 + 2*128
-        XCTAssertEqual(129, r.root.children[1].summary.newlines)
+        XCTAssertEqual(512, r.root.children[1].count)
+        XCTAssertEqual(384, r.root.children[1].summary.utf16)   // "é\n"*128 => 3*128
+        XCTAssertEqual(384, r.root.children[1].summary.scalars) // Same as above because all codepoints are in the BMP
+        XCTAssertEqual(256, r.root.children[1].summary.leadingChars)   // "é\n"*128 => 2*128
+        XCTAssertEqual(128, r.root.children[1].summary.newlines)
 
         let i = r.utf8.index(at: 511)
         r.insert(contentsOf: "a\u{0301}", at: i)
@@ -619,18 +630,18 @@ final class RopeTests: XCTestCase {
         XCTAssertEqual(1, r.root.height)
         XCTAssertEqual(2, r.root.children.count)
 
-        XCTAssertEqual(514, r.root.children[0].count)            // added 3 bytes
-        XCTAssertEqual(385, r.root.children[0].summary.utf16)    // 2 UTF-16 code units, with no surrogates
-        XCTAssertEqual(385, r.root.children[0].summary.scalars)  // 2 scalars
-        XCTAssertEqual(256, r.root.children[0].summary.leadingChars)    // 1 char
-        XCTAssertEqual(127, r.root.children[0].summary.newlines) // no newlines
+        XCTAssertEqual(515, r.root.children[0].count)            // added 3 bytes
+        XCTAssertEqual(386, r.root.children[0].summary.utf16)    // 2 UTF-16 code units, with no surrogates
+        XCTAssertEqual(386, r.root.children[0].summary.scalars)  // 2 scalars
+        XCTAssertEqual(257, r.root.children[0].summary.leadingChars)    // 1 char
+        XCTAssertEqual(128, r.root.children[0].summary.newlines) // no newlines
 
         // children[1] remains the same
-        XCTAssertEqual(513, r.root.children[1].count)
-        XCTAssertEqual(385, r.root.children[1].summary.utf16)
-        XCTAssertEqual(385, r.root.children[1].summary.scalars)
-        XCTAssertEqual(257, r.root.children[1].summary.leadingChars)
-        XCTAssertEqual(129, r.root.children[1].summary.newlines)
+        XCTAssertEqual(512, r.root.children[1].count)
+        XCTAssertEqual(384, r.root.children[1].summary.utf16)
+        XCTAssertEqual(384, r.root.children[1].summary.scalars)
+        XCTAssertEqual(256, r.root.children[1].summary.leadingChars)
+        XCTAssertEqual(128, r.root.children[1].summary.newlines)
     }
 
     func testSummarizeCombiningCharactersHuge() {
@@ -2223,9 +2234,6 @@ final class RopeTests: XCTestCase {
     }
 
     func testReadLastLineInChunkWhereChunkEndsInNewlineAndIsNotTheLastChunk() {
-        // Very contrived. I don't know how to create this situation naturally
-        // because of how boundaryForBulkInsert tries to put the "\n" on the right
-        // side of the chunk boundary, but it has appeared in the wild.
         var b = BTreeBuilder<Rope>()
         var breaker = Rope.GraphemeBreaker()
 
