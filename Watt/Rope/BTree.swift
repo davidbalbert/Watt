@@ -352,6 +352,11 @@ extension BTreeNode {
     }
 }
 
+// Checked by the compiler: a node is Sendable when its leaves and summaries are,
+// because then Cow<Contents> is.
+extension BTreeNode: Sendable where Summary: Sendable, Summary.Leaf: Sendable {}
+extension BTreeNode.Contents: Sendable where Summary: Sendable, Summary.Leaf: Sendable {}
+
 extension BTreeNode: Equatable {
     static func == (lhs: BTreeNode<Summary>, rhs: BTreeNode<Summary>) -> Bool {
         lhs.contentsRef === rhs.contentsRef

@@ -7,7 +7,7 @@
 
 import Foundation
 
-struct Heights: BTree {
+struct Heights: BTree, Sendable {
     var root: BTreeNode<HeightsSummary>
 
     init(_ root: BTreeNode<HeightsSummary>) {
@@ -15,7 +15,7 @@ struct Heights: BTree {
     }
 }
 
-struct HeightsSummary: BTreeSummary {
+struct HeightsSummary: BTreeSummary, Sendable {
     var height: CGFloat
     var endsWithBlankLine: Bool
 
@@ -43,7 +43,7 @@ extension HeightsSummary: BTreeDefaultMetric {
     static var defaultMetric: Heights.HeightsBaseMetric { Heights.HeightsBaseMetric() }
 }
 
-struct HeightsLeaf: BTreeLeaf, Equatable {
+struct HeightsLeaf: BTreeLeaf, Equatable, Sendable {
     static let minSize = 32
     static let maxSize = 64
 
