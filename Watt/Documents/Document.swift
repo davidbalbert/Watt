@@ -229,30 +229,47 @@ class Document: BaseDocument {
             // wait for the document's other activities and file accesses, like an async save.
             performActivity(withSynchronousWaiting: false) { [self] activityDone in
                 performAsynchronousFileAccess { [self] fileDone in
-                    defer { fileDone() }
-                    defer { activityDone() }
-
                     guard let fileURL, let fileType else {
+                        fileDone()
+                        activityDone()
                         return
                     }
 
-                    do {
-                        // TODO: it would be nice if coordinate(readingItemAt:options:) didn't block the main thread. There's
-                        // an example of how you might do that in this video at 35:07:
-                        //    https://download.developer.apple.com/videos/wwdc_2011__hd/session_107__autosave_and_versions_in_mac_os_x_10.7_lion.m4v
-                        //
-                        // I attempted to do it, but there were too many concurrency warnings and it wans't worth it.
-                        try NSFileCoordinator(filePresenter: self).coordinate(readingItemAt: fileURL, options: .withoutChanges) { actualURL in
-                            let date = try actualURL.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate!
+                    // NSDocument's completion handlers aren't Sendable, but we only call them on the main thread.
+                    nonisolated(unsafe) let fileDone = fileDone
+                    nonisolated(unsafe) let activityDone = activityDone
 
-                            if fileModificationDate == nil || date == fileModificationDate {
-                                return
+                    // Coordinating can wait on other processes, so the accessor runs on a background queue.
+                    // If the user saves while it waits, NSDocument blocks the main thread until this activity
+                    // ends, so reload with continueAsynchronousWorkOnMainThread, which runs even then. Read
+                    // access ends when the accessor returns, so wait for the reload.
+                    let intent = NSFileAccessIntent.readingIntent(with: fileURL, options: .withoutChanges)
+                    NSFileCoordinator(filePresenter: self).coordinate(with: [intent], queue: OperationQueue()) { [self] error in
+                        let reloaded = DispatchSemaphore(value: 0)
+                        continueAsynchronousWorkOnMainThread { [self] in
+                            MainActor.assumeIsolated {
+                                defer { activityDone() }
+                                defer { fileDone() }
+
+                                do {
+                                    if let error {
+                                        throw error
+                                    }
+
+                                    let date = try intent.url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate!
+
+                                    if fileModificationDate == nil || date == fileModificationDate {
+                                        return
+                                    }
+
+                                    try revert(toContentsOf: intent.url, ofType: fileType)
+                                } catch {
+                                    presentErrorAsSheet(error)
+                                }
                             }
-
-                            try revert(toContentsOf: actualURL, ofType: fileType)
+                            reloaded.signal()
                         }
-                    } catch {
-                        presentErrorAsSheet(error)
+                        reloaded.wait()
                     }
                 }
             }

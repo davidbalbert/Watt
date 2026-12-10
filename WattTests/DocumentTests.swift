@@ -3,6 +3,7 @@
 //  WattTests
 //
 
+@preconcurrency import Foundation
 import XCTest
 import UniformTypeIdentifiers
 import os
@@ -85,5 +86,120 @@ final class DocumentTests: XCTestCase {
         wait(for: [savedAgain], timeout: 10)
         XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), after)
         XCTAssertFalse(doc.isDocumentEdited)
+    }
+
+    // Another app with the same file open that makes readers wait. While it holds a
+    // reader, it checks whether the main thread can run.
+    final class SlowPresenter: NSObject, NSFilePresenter {
+        let presentedItemURL: URL?
+        let presentedItemOperationQueue = OperationQueue()
+        let mainThreadRanWhileReaderWaited = OSAllocatedUnfairLock<Bool?>(initialState: nil)
+        var whileReaderWaits: () -> Void = {}
+
+        init(url: URL) {
+            presentedItemURL = url
+        }
+
+        func relinquishPresentedItem(toReader reader: @escaping ((() -> Void)?) -> Void) {
+            whileReaderWaits()
+            let ran = DispatchSemaphore(value: 0)
+            DispatchQueue.main.async { ran.signal() }
+            let result = ran.wait(timeout: .now() + 2) == .success
+            mainThreadRanWhileReaderWaited.withLock { $0 = result }
+            reader(nil)
+        }
+    }
+
+    func testReloadingExternalChangesDoesNotBlockMainThread() throws {
+        let url = FileManager.default.temporaryDirectory.appending(path: "\(UUID()).txt")
+        defer { try? FileManager.default.removeItem(at: url) }
+
+        let type = UTType.plainText.identifier
+        let doc = try Document(type: type)
+        // A document presents its file only when it is in a document controller.
+        NSDocumentController.shared.addDocument(doc)
+        defer { doc.close() }
+
+        guard case let .text(buffer) = doc.storage else {
+            XCTFail("expected a text document")
+            return
+        }
+
+        buffer.replaceSubrange(buffer.documentRange, with: "ours")
+        let saved = expectation(description: "saved")
+        doc.save(to: url, ofType: type, for: .saveOperation) { error in
+            XCTAssertNil(error)
+            saved.fulfill()
+        }
+        wait(for: [saved], timeout: 10)
+
+        let other = SlowPresenter(url: url)
+        NSFileCoordinator.addFilePresenter(other)
+        defer { NSFileCoordinator.removeFilePresenter(other) }
+
+        changeFileUntilReloadWaits(for: other, buffer: buffer)
+        XCTAssertEqual(other.mainThreadRanWhileReaderWaited.withLock { $0 }, true)
+    }
+
+    func testSavingWhileReloadWaitsDoesNotDeadlock() throws {
+        let url = FileManager.default.temporaryDirectory.appending(path: "\(UUID()).txt")
+        defer { try? FileManager.default.removeItem(at: url) }
+
+        let type = UTType.plainText.identifier
+        let doc = try Document(type: type)
+        NSDocumentController.shared.addDocument(doc)
+        defer { doc.close() }
+
+        guard case let .text(buffer) = doc.storage else {
+            XCTFail("expected a text document")
+            return
+        }
+
+        buffer.replaceSubrange(buffer.documentRange, with: "ours")
+        let saved = expectation(description: "saved")
+        doc.save(to: url, ofType: type, for: .saveOperation) { error in
+            XCTAssertNil(error)
+            saved.fulfill()
+        }
+        wait(for: [saved], timeout: 10)
+
+        // While the reload waits for a reader, start an activity on the main thread that waits
+        // synchronously, like a save does. It blocks the main thread until the reload ends.
+        let other = SlowPresenter(url: url)
+        let activityRan = expectation(description: "synchronous activity ran")
+        other.whileReaderWaits = {
+            DispatchQueue.main.async {
+                doc.performActivity(withSynchronousWaiting: true) { done in
+                    activityRan.fulfill()
+                    done()
+                }
+            }
+        }
+        NSFileCoordinator.addFilePresenter(other)
+        defer { NSFileCoordinator.removeFilePresenter(other) }
+
+        changeFileUntilReloadWaits(for: other, buffer: buffer)
+        wait(for: [activityRan], timeout: 10)
+    }
+
+    // Another process changes the file. File coordination doesn't always ask other to
+    // relinquish for the reload's read, so change the file until it does.
+    func changeFileUntilReloadWaits(for other: SlowPresenter, buffer: Buffer) {
+        for i in 1...5 {
+            let text = "theirs \(i)"
+            DispatchQueue.global().async {
+                var error: NSError?
+                NSFileCoordinator().coordinate(writingItemAt: other.presentedItemURL!, options: [], error: &error) { url in
+                    try! text.write(to: url, atomically: true, encoding: .utf8)
+                }
+            }
+
+            let reloaded = expectation(for: NSPredicate { _, _ in String(buffer.text) == text }, evaluatedWith: nil)
+            wait(for: [reloaded], timeout: 10)
+            if other.mainThreadRanWhileReaderWaited.withLock({ $0 }) != nil {
+                return
+            }
+        }
+        XCTFail("the reload never waited for other")
     }
 }
