@@ -5,6 +5,7 @@
 //  Created by David Albert on 4/29/23.
 //
 
+import AppKit
 import XCTest
 
 final class WattUITests: XCTestCase {
@@ -22,12 +23,116 @@ final class WattUITests: XCTestCase {
         // Put teardown code here. This method is called after the invocation of each test method in the class.
     }
 
-    func testExample() throws {
-        // UI tests must launch the application that they test.
+    func testTabsSplitAndCloseThroughMenusAndKeyboard() throws {
         let app = XCUIApplication()
+        app.launchArguments = ["-ApplePersistenceIgnoreState", "YES"]
         app.launch()
+        let window = app.windows.firstMatch
+        XCTAssertTrue(window.waitForExistence(timeout: 5))
+        XCTAssertEqual(window.radioButtons.count, 1)
+        app.typeKey("t", modifierFlags: .command)
+        XCTAssertEqual(window.radioButtons.count, 2)
+        app.typeKey("1", modifierFlags: .command)
+        XCTAssertEqual(window.radioButtons.firstMatch.value as? Int, 1)
+        app.typeKey("]", modifierFlags: [.command, .shift])
+        let second = window.radioButtons.element(boundBy: 1)
+        XCTAssertEqual(second.value as? Int, 1)
+        second.coordinate(withNormalizedOffset: CGVector(dx: 0.14, dy: 0.5)).rightClick()
+        XCTAssertTrue(second.menuItems["Split Right"].waitForExistence(timeout: 2))
+        second.menuItems["Split Right"].click()
+        XCTAssertEqual(window.radioButtons.count, 3)
+        XCTAssertEqual(app.windows.count, 1)
+        app.typeKey("w", modifierFlags: .command)
+        XCTAssertEqual(window.radioButtons.count, 2)
+        XCTAssertEqual(window.sheets.count, 0)
+        let firstName = window.radioButtons.firstMatch.label
+        for _ in 0..<8 { app.typeKey("t", modifierFlags: .command) }
+        let overflow = window.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "All Tabs")).firstMatch
+        XCTAssertTrue(overflow.exists)
+        overflow.click()
+        app.menuItems[firstName].click()
+        let selected = window.radioButtons[firstName]
+        XCTAssertEqual(selected.value as? Int, 1)
+        XCTAssertTrue(selected.isHittable)
+        for _ in 0..<9 { app.typeKey("w", modifierFlags: .command) }
+        XCTAssertEqual(window.radioButtons.count, 1)
+        XCTAssertTrue(overflow.exists)
+        app.typeKey("w", modifierFlags: [.command, .shift])
+        XCTAssertFalse(window.exists)
+    }
 
-        // Use XCTAssert and related functions to verify your tests produce the correct results.
+    func testEditedDocumentPromptsOnlyForLastViewAndCanCancel() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-ApplePersistenceIgnoreState", "YES"]
+        app.launch()
+        let window = app.windows.firstMatch
+        XCTAssertTrue(window.waitForExistence(timeout: 5))
+        app.typeText("An unsaved document\n")
+        let tab = window.radioButtons.firstMatch
+        tab.rightClick()
+        tab.menuItems["Split Down"].click()
+        XCTAssertEqual(window.radioButtons.count, 2)
+        app.typeText("Both splits share this edit\n")
+        window.radioButtons.firstMatch.click()
+        app.typeKey("a", modifierFlags: .command)
+        app.typeKey("c", modifierFlags: .command)
+        XCTAssertEqual(NSPasteboard.general.string(forType: .string), "Both splits share this edit\nAn unsaved document\n")
+        app.typeKey(.rightArrow, modifierFlags: [])
+        app.typeText("An edit from the original pane\n")
+        window.radioButtons.element(boundBy: 1).click()
+        app.typeKey("a", modifierFlags: .command)
+        app.typeKey("c", modifierFlags: .command)
+        XCTAssertEqual(NSPasteboard.general.string(forType: .string), "Both splits share this edit\nAn unsaved document\nAn edit from the original pane\n")
+        app.typeKey("w", modifierFlags: .command)
+        XCTAssertEqual(window.radioButtons.count, 1)
+        XCTAssertEqual(window.sheets.count, 0)
+        app.typeKey("w", modifierFlags: .command)
+        XCTAssertTrue(window.sheets.firstMatch.waitForExistence(timeout: 3))
+        window.sheets.buttons["Cancel"].click()
+        XCTAssertEqual(window.radioButtons.count, 1)
+        app.typeKey("w", modifierFlags: [.command, .shift])
+        XCTAssertTrue(window.sheets.firstMatch.waitForExistence(timeout: 3))
+        window.sheets.buttons["Delete"].click()
+        XCTAssertFalse(window.exists)
+    }
+
+    func testMoveTabToNewWindow() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-ApplePersistenceIgnoreState", "YES"]
+        app.launch()
+        let window = app.windows.firstMatch
+        XCTAssertTrue(window.waitForExistence(timeout: 5))
+        let firstName = window.radioButtons.firstMatch.label
+        app.typeKey("t", modifierFlags: .command)
+        let tab = window.radioButtons[firstName]
+        tab.rightClick()
+        tab.menuItems["Move Tab to New Window"].click()
+        XCTAssertEqual(app.windows.count, 2)
+        XCTAssertEqual(app.windows.containing(.radioButton, identifier: firstName).firstMatch.radioButtons.count, 1)
+        app.typeKey("w", modifierFlags: [.command, .shift])
+        app.typeKey("w", modifierFlags: [.command, .shift])
+        XCTAssertEqual(app.windows.count, 0)
+    }
+
+    func testLeadingCloseControlClosesHoveredTab() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-ApplePersistenceIgnoreState", "YES"]
+        app.launch()
+        let window = app.windows.firstMatch
+        XCTAssertTrue(window.waitForExistence(timeout: 5))
+        let firstName = window.radioButtons.firstMatch.label
+        app.typeKey("t", modifierFlags: .command)
+        let first = window.radioButtons[firstName]
+        let second = window.radioButtons.element(boundBy: 1)
+        XCTAssertLessThan(first.frame.midX, second.frame.midX)
+        first.hover()
+        let close = first.buttons["Close Tab"]
+        XCTAssertTrue(close.waitForExistence(timeout: 2))
+        XCTAssertLessThan(close.frame.midX, first.frame.midX)
+        close.click()
+        XCTAssertEqual(window.radioButtons.count, 1)
+        app.typeKey("w", modifierFlags: [.command, .shift])
+        app.terminate()
     }
 
     func testLaunchPerformance() throws {

@@ -16,6 +16,7 @@ See [this YouTube playlist](https://www.youtube.com/playlist?list=PLlwwvfE7L-7mS
 - Full Unicode support (extended grapheme clusters, emoji sequences, skin tone modifiers, etc.).
 - Monospaced and proportional typefaces.
 - A files sidebar supporting live updates, drag and drop, and file renaming.
+- Tabs with native file proxy icons, nested split views, and independent selections and scrolling.
 - System key bindings and [IMEs](https://en.wikipedia.org/wiki/Input_method) (emoji picker, Romaji, marked text, etc.).
 - macOS integration: autosave, file history, reload on change, proxy icons, concurrent file loading, etc.
 - Syntax highlighting using Tree-sitter (only C for now).
@@ -28,7 +29,6 @@ See [this YouTube playlist](https://www.youtube.com/playlist?list=PLlwwvfE7L-7mS
 - Multiple cursors.
 - Auto indent.
 - [LSP](https://microsoft.github.io/language-server-protocol/) support: autocomplete, jump to definition, show callers, etc.
-- Split views and tabs.
 - Encodings besides UTF-8.
 - Find in File and Find in Project.
 - GitHub Copilot.
@@ -55,6 +55,24 @@ See [this YouTube playlist](https://www.youtube.com/playlist?list=PLlwwvfE7L-7mS
 - Run `git submodule update --init`.
 - Copy Developer.xcconfig.example to Developer.xcconfig and set CODE_SIGN_IDENTITY and DEVELOPMENT_TEAM appropriately.
 - Open Watt.xcodeproj in Xcode.
+
+### Autosaving
+
+Until Watt has a settings pane, choose a saving mode with the `autosaveMode` user default, then relaunch Watt:
+
+```sh
+defaults write is.dave.Watt autosaveMode -string recovery
+```
+
+| Value | Behavior | Dirty dots and dimmed proxy icons |
+| --- | --- | --- |
+| `manual` | Save explicitly with ⌘S; no automatic recovery saves. | Shown for unsaved changes. |
+| `recovery` | Save explicitly with ⌘S; AppKit periodically saves recovery copies elsewhere, leaving the original file unchanged. The autosaving delay is 5 seconds; AppKit controls the exact scheduling. | Shown until explicitly saved, even after a recovery autosave. |
+| `inPlace` (default) | AppKit automatically saves changes to the original file. Untitled documents are protected separately until named and saved. | Hidden, matching AppKit's autosave-in-place behavior. |
+
+Recovery copies for named files use the original file's stem, a UUID, and the autosave file extension. Watt puts them in its Application Support folder (`~/Library/Application Support/is.dave.Watt/Autosaves` outside a sandbox), so Git and build tools don't see extra files in your project. AppKit still chooses where to autosave untitled documents, reopens recovery copies after a crash, and removes them when you save or discard changes.
+
+The macOS “Ask to keep changes when closing documents” setting still controls AppKit's close-time confirmation for autosave-in-place documents; it does not stop automatic writes during editing.
 
 ## License
 

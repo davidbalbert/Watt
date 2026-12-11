@@ -200,17 +200,37 @@ extension TextView: LayoutManagerDelegate {
         updateFrameHeightIfNeeded()
     }
 
-    // TODO: once we're showing the same Buffer in more than one TextView, editing the text in one TextView
-    // will cause the selection indexes in the other TextViews to become invalid, and trigger a precondition
-    // failure on the next render.
-    //
-    // Really what we want to do is update all selections here in a reasonable way (e.g. delete them if the
-    // selected text has been deleted), and then in the TextView that caused the edit, reset the selections
-    // again to be what they should be after the edit.
-    //
-    // KeyBindingResponder should probably be responsible for this.
     func layoutManager(_ layoutManager: LayoutManager, buffer: Buffer, contentsDidChangeFrom old: Rope, to new: Rope, withDelta delta: BTreeDelta<Rope>) {
         lineNumberView.lineCount = new.lines.count
+
+        // Buffer currently delivers one replacement per notification. Rebuild indexes
+        // in every view, including hidden tabs; indexes into the old rope are invalid.
+        // The view making the edit subsequently sets its own insertion point.
+        let (replaced, count) = delta.summary()
+        func index(_ index: Buffer.Index, afterInsertion: Bool) -> Buffer.Index {
+            let position = index.position
+            let offset: Int
+            if position < replaced.lowerBound {
+                offset = position
+            } else if position >= replaced.upperBound && (!replaced.isEmpty || position > replaced.lowerBound) {
+                offset = position + count - replaced.count
+            } else {
+                offset = replaced.lowerBound + (afterInsertion ? count : 0)
+            }
+            // Inserting a combining scalar can join previously separate characters.
+            return new.index(roundingDown: new.utf8.index(at: offset))
+        }
+        func range(_ range: Range<Buffer.Index>) -> Range<Buffer.Index> {
+            let lower = index(range.lowerBound, afterInsertion: true)
+            let upper = index(range.upperBound, afterInsertion: range.isEmpty)
+            return lower..<max(lower, upper)
+        }
+        let markedRange = selection.markedRange.flatMap { original -> Range<Buffer.Index>? in
+            let adjusted = range(original)
+            return adjusted.isEmpty ? nil : adjusted
+        }
+        selection = Selection(range: range(selection.range), affinity: selection.affinity,
+                              granularity: selection.granularity, xOffset: nil, markedRange: markedRange)
     }
 
     func layoutManager(_ layoutManager: LayoutManager, rect: CGRect, didResizeTo newSize: CGSize) {

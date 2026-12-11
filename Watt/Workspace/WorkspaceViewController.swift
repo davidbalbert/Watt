@@ -10,12 +10,14 @@ import SwiftUI
 
 class WorkspaceViewController: NSSplitViewController {
     @ViewLoading var browserViewController: WorkspaceBrowserViewController
-    @ViewLoading var documentPaneViewController: DocumentPaneViewController
+    let editor: EditorViewController
+    var documentPaneViewController: DocumentPaneViewController { editor.focusedPane }
 
     let workspace: Workspace
 
-    init(workspace: Workspace) {
+    init(workspace: Workspace, editor: EditorViewController) {
         self.workspace = workspace
+        self.editor = editor
         super.init(nibName: nil, bundle: nil)
     }
     
@@ -26,7 +28,6 @@ class WorkspaceViewController: NSSplitViewController {
     override func loadView() {
         super.loadView()
         browserViewController = WorkspaceBrowserViewController(workspace: workspace)
-        documentPaneViewController = DocumentPaneViewController(workspace: workspace)
     }
 
     override func viewDidLoad() {
@@ -38,7 +39,7 @@ class WorkspaceViewController: NSSplitViewController {
         let sidebarItem = NSSplitViewItem(sidebarWithViewController: browserViewController)
         sidebarItem.isSpringLoaded = false
 
-        let documentItem = NSSplitViewItem(viewController: documentPaneViewController)
+        let documentItem = NSSplitViewItem(viewController: editor)
 
         addSplitViewItem(sidebarItem)
         addSplitViewItem(documentItem)

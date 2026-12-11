@@ -39,6 +39,16 @@ class Window: NSWindow {
         return TitlePrefixFrame.subclass(of: frameClass) ?? frameClass
     }
 
+    override func makeFirstResponder(_ responder: NSResponder?) -> Bool {
+        let accepted = super.makeFirstResponder(responder)
+        if accepted, let view = responder as? NSView,
+           let editor = (windowController as? EditorWindowController)?.editor,
+           let pane = editor.panes.values.first(where: { view.isDescendant(of: $0.view) }) {
+            editor.focus(pane, makeFirstResponder: false)
+        }
+        return accepted
+    }
+
     override func performClose(_ sender: Any?) {
         Logger.documentLog.debug("Window.performClose")
         super.performClose(sender)
@@ -115,7 +125,10 @@ private enum TitlePrefixFrame {
 
         let titleRectOverride: @convention(block) (NSView) -> NSRect = { frameView in
             var rect = callRect(frameView, titleRect)
-            guard let prefix = MainActor.assumeIsolated({ (frameView.window as? Window)?.titlePrefixView }) else {
+            guard let prefix = MainActor.assumeIsolated({ () -> NSView? in
+                guard let window = frameView.window as? Window, window.representedURL != nil else { return nil }
+                return window.titlePrefixView
+            }) else {
                 return rect
             }
 
@@ -134,8 +147,10 @@ private enum TitlePrefixFrame {
             unsafeBitCast(class_getMethodImplementation(frameClass, layout), to: VoidIMP.self)(frameView, layout)
 
             MainActor.assumeIsolated {
-                guard let window = frameView.window as? Window, let prefix = window.titlePrefixView,
-                      let proxyIcon = window.standardWindowButton(.documentIconButton),
+                guard let window = frameView.window as? Window, let prefix = window.titlePrefixView else { return }
+                // Untitled tabs have no native proxy to anchor the folder to.
+                guard window.representedURL != nil else { prefix.removeFromSuperview(); return }
+                guard let proxyIcon = window.standardWindowButton(.documentIconButton),
                       let titlebarView = proxyIcon.superview else {
                     return
                 }
