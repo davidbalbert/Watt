@@ -78,6 +78,7 @@ class WorkspaceBrowserViewController: NSViewController {
         let scrollView = NSScrollView()
         scrollView.translatesAutoresizingMaskIntoConstraints = false
         scrollView.hasVerticalScroller = true
+        scrollView.drawsBackground = false
         scrollView.documentView = outlineView
 
         view.addSubview(scrollView)
