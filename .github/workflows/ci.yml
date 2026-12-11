@@ -32,6 +32,12 @@ jobs:
           path: ${{ env.PACKAGES_DIR }}
           key: packages-${{ hashFiles('Watt.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
 
+      - name: Cache evaluated SwiftPM manifests
+        uses: actions/cache@v6
+        with:
+          path: ~/Library/Caches/org.swift.swiftpm/manifests
+          key: swiftpm-manifests-v1-${{ steps.xcode.outputs.version }}-${{ hashFiles('**/Package*.swift', 'Watt.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
+
       # Compiled output is keyed by input contents, so a cache from any earlier
       # main build is safe to reuse. Only main saves, so PRs don't fill the quota.
       - name: Restore compilation cache
@@ -45,7 +51,13 @@ jobs:
       - name: Build unit tests
         run: |
           set -o pipefail
-          xcodebuild build-for-testing \
+          # SwiftPM includes environment variables in its manifest cache keys.
+          stable_tmp="$RUNNER_TEMP/watt-tmp/"
+          mkdir -p "$stable_tmp"
+          env -i HOME="$HOME" USER="$USER" LOGNAME="$LOGNAME" \
+            PATH=/usr/bin:/bin:/usr/sbin:/sbin TMPDIR="$stable_tmp" \
+            DEVELOPER_DIR="$(xcode-select --print-path)" CI=true \
+            xcodebuild build-for-testing \
             -project Watt.xcodeproj \
             -scheme UnitTests \
             -destination 'platform=macOS' \
