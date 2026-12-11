@@ -312,7 +312,7 @@ extension AttributedRope {
         // 1. Creates the enum
         // 2. Creates the property
         // 3. If it maps to an NSAttributedString.Key, add the name to knownNSAttributedStringKeys
-        static var knownNSAttributedStringKeys: Set = [
+        static let knownNSAttributedStringKeys: Set = [
             NSAttributedString.Key.font.rawValue,
             NSAttributedString.Key.foregroundColor.rawValue,
             NSAttributedString.Key.backgroundColor.rawValue,

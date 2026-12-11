@@ -79,9 +79,12 @@ extension TextView {
 
     func scheduleInsertionPointTimer() {
         insertionPointTimer = Timer.scheduledTimer(withTimeInterval: insertionPointBlinkInterval, repeats: false) { [weak self] timer in
-            guard let self = self else { return }
-            self.insertionPointLayer.isHidden.toggle()
-            scheduleInsertionPointTimer()
+            // Timers fire on the run loop they're scheduled on, which here is the main run loop.
+            MainActor.assumeIsolated {
+                guard let self = self else { return }
+                self.insertionPointLayer.isHidden.toggle()
+                self.scheduleInsertionPointTimer()
+            }
         }
     }
 
@@ -133,7 +136,7 @@ extension TextView {
     }
 }
 
-extension TextView: SelectionLayerDelegate {
+extension TextView: @MainActor SelectionLayerDelegate {
     func effectiveAppearance(for selectionLayer: SelectionLayer) -> NSAppearance {
         effectiveAppearance
     }
@@ -147,7 +150,7 @@ extension TextView: SelectionLayerDelegate {
     }
 }
 
-extension TextView: InsertionPointLayerDelegate {
+extension TextView: @MainActor InsertionPointLayerDelegate {
     func effectiveAppearance(for insertionPointLayer: InsertionPointLayer) -> NSAppearance {
         effectiveAppearance
     }

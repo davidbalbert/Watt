@@ -19,7 +19,7 @@ extension TextView {
     }
 }
 
-extension TextView: NSTextInputClient {
+extension TextView: @MainActor NSTextInputClient {
     func insertText(_ string: Any, replacementRange: NSRange) {
         guard let range = getReplacementRange(for: replacementRange) else {
             return

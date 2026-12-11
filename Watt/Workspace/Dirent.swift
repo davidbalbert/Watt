@@ -11,6 +11,10 @@ struct FileID {
     let id: NSCopying & NSSecureCoding & NSObjectProtocol
 }
 
+// id is a file resource identifier (URLResourceKey.fileResourceIdentifierKey), which
+// is immutable, so it's safe to share across threads.
+extension FileID: @unchecked Sendable {}
+
 extension FileID: Hashable {
     static func == (lhs: FileID, rhs: FileID) -> Bool {
         return lhs.id.isEqual(rhs.id)

@@ -14,7 +14,7 @@ class CheckedContinuationReference<T, E> where E : Error {
         self.continuation = continuation
     }
 
-    func resume(returning value: T) {
+    func resume(returning value: sending T) {
         continuation.resume(returning: value)
     }
 
@@ -22,11 +22,11 @@ class CheckedContinuationReference<T, E> where E : Error {
         continuation.resume(throwing: error)
     }
 
-    func resume(with result: Result<T, E>) {
+    func resume(with result: sending Result<T, E>) {
         continuation.resume(with: result)
     }
 
-    func resume<Er>(with result: Result<T, Er>) where E == Error, Er : Error {
+    func resume<Er>(with result: sending Result<T, Er>) where E == Error, Er : Error {
         continuation.resume(with: result)
     }
 
