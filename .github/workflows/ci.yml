@@ -23,10 +23,14 @@ jobs:
           cores=$(sysctl -n hw.logicalcpu)
           printf 'Logical CPUs: %s; image: %s\n' "$cores" "$ImageVersion"
           xcodebuild -version
-          # Allow one same-core control if sample 1 gets a three-core runner.
-          if [[ "$PHASE:$cores" == seed:3 || "$PHASE:$cores" == probe:5 || "$PHASE:$cores:$SAMPLE" == probe:3:1 ]]; then
+          fallback=false
+          if [[ "$PHASE:$cores" == probe:3 ]] && (( SAMPLE <= 2 )); then
+            fallback=true
+          fi
+          if [[ "$PHASE:$cores" == seed:3 || "$PHASE:$cores" == probe:5 || "$fallback" == true ]]; then
             echo 'eligible=true' >> "$GITHUB_OUTPUT"
           fi
+          echo "fallback=$fallback" >> "$GITHUB_OUTPUT"
           echo "version=$(xcodebuild -version | awk 'NR==1{v=$2} NR==2{b=$3} END{print v "-" b}')" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v7
         if: steps.runner.outputs.eligible == 'true'
@@ -49,6 +53,7 @@ jobs:
         shell: bash
         env:
           SAMPLE: ${{ matrix.sample }}
+          FALLBACK: ${{ steps.runner.outputs.fallback }}
         run: |
           dd="$RUNNER_TEMP/watt-derived-data"
           packages="$RUNNER_TEMP/packages"
@@ -56,6 +61,10 @@ jobs:
           clean_env=(env -i "HOME=$HOME" "USER=$USER" "LOGNAME=$LOGNAME"
             PATH=/usr/bin:/bin:/usr/sbin:/sbin "TMPDIR=$RUNNER_TEMP/watt-tmp/"
             "DEVELOPER_DIR=$(xcode-select --print-path)" CI=true)
+          if [[ "$FALLBACK" == true ]]; then
+            echo 'Fallback probe: force one Swift driver job on a three-core VM'
+            clean_env+=(SWIFTC_MAXIMUM_DETERMINISM=1)
+          fi
           project=(-project Watt.xcodeproj -scheme UnitTests -clonedSourcePackagesDirPath "$packages")
           "${clean_env[@]}" xcodebuild -resolvePackageDependencies "${project[@]}" \
             -derivedDataPath "$RUNNER_TEMP/resolution-dd"
