@@ -757,11 +757,11 @@ struct RopeBuilder: ~Copyable {
     }
 
     mutating func push<S>(characters: S) where S: Sequence<Character>{
-        if var r = characters as? Rope {
-            push(&r)
+        if let r = characters as? Rope {
+            push(r)
             return
-        } else if var r = characters as? Subrope {
-            push(&r.base, slicedBy: r.bounds)
+        } else if let r = characters as? Subrope {
+            push(r.base, slicedBy: r.bounds)
             return
         }
 
@@ -802,14 +802,15 @@ struct RopeBuilder: ~Copyable {
         breaker = br
     }
 
-    mutating func push(_ rope: inout Rope) {
-        breaker = Rope.GraphemeBreaker(for: rope, upTo: rope.endIndex)
-        b.push(&rope.root)
+    // Pass the rope with consume to let the builder reuse its nodes.
+    mutating func push(_ rope: consuming Rope) {
+        breaker = Rope.GraphemeBreaker(for: copy rope, upTo: rope.endIndex)
+        b.push(rope.takeRoot())
     }
 
-    mutating func push(_ rope: inout Rope, slicedBy range: Range<Rope.Index>) {
-        breaker = Rope.GraphemeBreaker(for: rope, upTo: range.upperBound)
-        b.push(&rope.root, slicedBy: Range(range, in: rope))
+    mutating func push(_ rope: consuming Rope, slicedBy range: Range<Rope.Index>) {
+        breaker = Rope.GraphemeBreaker(for: copy rope, upTo: range.upperBound)
+        b.push(rope.takeRoot(), slicedBy: Range(unvalidatedRange: range))
     }
 
     consuming func build() -> Rope {
@@ -1069,32 +1070,29 @@ extension Rope: RangeReplaceableCollection {
         let rangeStart = unicodeScalars.index(roundingDown: subrange.lowerBound)
         let rangeEnd = unicodeScalars.index(roundingDown: subrange.upperBound)
 
-        // We have to ensure that root isn't mutated directly because that would
-        // invalidate indices and counts when we push the suffix (rangeEnd..<endIndex)
-        // onto the builder.
-        //
-        // A nice optimization would be to make BTreeBuilder more like the RopeBuilder
-        // in swift-collections, which has two stacks: a prefix stack descending in
-        // height, and a suffix stack ascending in height. Then you have a "split"
-        // operation that pushes the prefix and suffix onto the builder simultaneously
-        // and then push() pushes in between prefix and suffix.
-        //
-        // Pushing both the prefix and suffix onto the builder in one step should
-        // make the copying here unnecessary.
-        var dup = self
+        // Move the tree into old so that, if no other rope shares it, the suffix push can
+        // reuse its nodes. The prefix push doesn't consume old, so nodes shared by the
+        // prefix and suffix get copied before they're edited.
+        let start = startIndex
+        let end = endIndex
+        var old = Rope()
+        swap(&old, &self)
 
         var b = RopeBuilder()
-        b.push(&dup, slicedBy: startIndex..<rangeStart)
+        b.push(old, slicedBy: start..<rangeStart)
         b.push(characters: newElements)
-        b.push(&dup, slicedBy: rangeEnd..<endIndex)
+        b.push(consume old, slicedBy: rangeEnd..<end)
 
         self = b.build()
     }
 
     // The deafult implementation calls append(_:) in a loop. This should be faster.
     mutating func append<S>(contentsOf newElements: S) where S: Sequence, S.Element == Element {
+        var old = Rope()
+        swap(&old, &self)
+
         var b = RopeBuilder()
-        b.push(&self)
+        b.push(consume old)
         b.push(characters: newElements)
         self = b.build()
     }
@@ -1105,12 +1103,9 @@ extension Rope: RangeReplaceableCollection {
 // A few niceties that make Rope more like String.
 extension Rope {
     static func + (_ left: Rope, _ right: Rope) -> Rope {
-        var l = left
-        var r = right
-
         var b = RopeBuilder()
-        b.push(&l)
-        b.push(&r)
+        b.push(left)
+        b.push(right)
         return b.build()
     }
 
