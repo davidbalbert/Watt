@@ -41,6 +41,7 @@ jobs:
           key: compilation-cache-${{ steps.xcode.outputs.version }}-${{ github.sha }}
           restore-keys: compilation-cache-${{ steps.xcode.outputs.version }}-
 
+      # Keep Swift's cacheable batches stable across runners with different CPU counts.
       - name: Build unit tests
         run: |
           set -o pipefail
@@ -55,6 +56,7 @@ jobs:
             CODE_SIGN_IDENTITY=- \
             COMPILER_INDEX_STORE_ENABLE=NO \
             COMPILATION_CACHE_ENABLE_CACHING=YES \
+            'OTHER_SWIFT_FLAGS=$(inherited) -driver-batch-count 5' \
             COMPILATION_CACHE_CAS_PATH="$CAS_DIR"
 
       - name: Run unit tests
