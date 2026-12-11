@@ -32,6 +32,13 @@ jobs:
           path: ${{ env.PACKAGES_DIR }}
           key: packages-${{ hashFiles('Watt.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
 
+      - name: Cache evaluated SwiftPM manifests
+        id: manifests
+        uses: actions/cache@v6
+        with:
+          path: ~/Library/Caches/org.swift.swiftpm/manifests
+          key: swiftpm-manifests-${{ steps.xcode.outputs.version }}-${{ hashFiles('**/Package*.swift', 'Watt.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
+
       # PRs restore but do not save. The benchmark branch can seed its own
       # cache without merging experimental settings into main.
       - name: Restore compilation cache
@@ -42,11 +49,24 @@ jobs:
           key: compilation-cache-${{ steps.xcode.outputs.version }}-${{ github.sha }}
           restore-keys: compilation-cache-${{ steps.xcode.outputs.version }}-
 
-      # Keep Swift's cacheable batches stable across runners with different CPU counts.
       - name: Build unit tests
         run: |
           set -o pipefail
-          xcodebuild build-for-testing \
+          manifests="$HOME/Library/Caches/org.swift.swiftpm/manifests"
+          stable_tmp="$RUNNER_TEMP/watt-tmp/"
+          mkdir -p "$stable_tmp"
+          xcode_env=(env -i "HOME=$HOME" "USER=$USER" "LOGNAME=$LOGNAME"
+            PATH=/usr/bin:/bin:/usr/sbin:/sbin "TMPDIR=$stable_tmp"
+            "DEVELOPER_DIR=$(xcode-select --print-path)" CI=true)
+          manifest_count() {
+            if [[ -f "$manifests/manifest.db" ]]; then
+              sqlite3 -readonly "$manifests/manifest.db" 'SELECT count(*) FROM MANIFEST_CACHE;'
+            else
+              echo 0
+            fi
+          }
+          printf 'Manifest rows before build: %s\n' "$(manifest_count)"
+          "${xcode_env[@]}" xcodebuild build-for-testing \
             -project Watt.xcodeproj \
             -scheme UnitTests \
             -destination 'platform=macOS' \
@@ -59,6 +79,26 @@ jobs:
             COMPILATION_CACHE_ENABLE_CACHING=YES \
             'OTHER_SWIFT_FLAGS=$(inherited) -driver-batch-count 5' \
             COMPILATION_CACHE_CAS_PATH="$CAS_DIR"
+          printf 'Manifest rows after build: %s\n' "$(manifest_count)"
+
+          if [[ '${{ steps.manifests.outputs.cache-hit }}' == true ]]; then
+            cp -pR "$manifests" "$RUNNER_TEMP/manifests-snapshot"
+            for variant in warm cold cold warm; do
+              rm -rf "$manifests" "$RUNNER_TEMP/manifest-probe-dd"
+              if [[ "$variant" == warm ]]; then
+                cp -pR "$RUNNER_TEMP/manifests-snapshot" "$manifests"
+              fi
+              start=$SECONDS
+              if ! "${xcode_env[@]}" xcodebuild -resolvePackageDependencies \
+                -project Watt.xcodeproj -scheme UnitTests \
+                -derivedDataPath "$RUNNER_TEMP/manifest-probe-dd" \
+                -clonedSourcePackagesDirPath "$PACKAGES_DIR" > "$RUNNER_TEMP/manifest-probe.log" 2>&1; then
+                cat "$RUNNER_TEMP/manifest-probe.log"
+                exit 1
+              fi
+              printf 'Manifest probe %s: %ss\n' "$variant" "$((SECONDS - start))"
+            done
+          fi
 
       - name: Run unit tests
         run: |
