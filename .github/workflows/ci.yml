@@ -32,34 +32,45 @@ jobs:
           path: ${{ env.PACKAGES_DIR }}
           key: packages-${{ hashFiles('Watt.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
 
-      - name: Compare cold and warm SwiftPM manifest caches
+      # PRs restore but do not save. The benchmark branch can seed its own
+      # cache without merging experimental settings into main.
+      - name: Restore compilation cache
+        id: compilation-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ env.CAS_DIR }}
+          key: compilation-cache-${{ steps.xcode.outputs.version }}-${{ github.sha }}
+          restore-keys: compilation-cache-${{ steps.xcode.outputs.version }}-
+
+      # Keep Swift's cacheable batches stable across runners with different CPU counts.
+      - name: Build unit tests
         run: |
-          manifests="$HOME/Library/Caches/org.swift.swiftpm/manifests"
-          resolve() {
-            local start="$SECONDS"
-            if ! xcodebuild -resolvePackageDependencies -project Watt.xcodeproj -scheme UnitTests \
-              -derivedDataPath "$RUNNER_TEMP/watt-derived-data" \
-              -clonedSourcePackagesDirPath "$PACKAGES_DIR" > "$RUNNER_TEMP/resolve.log" 2>&1; then
-              cat "$RUNNER_TEMP/resolve.log"
-              exit 1
-            fi
-            printf 'Manifest result %s: %ss\n' "$1" "$((SECONDS - start))"
-            sed -n '/^Resolved source packages:/,$p' "$RUNNER_TEMP/resolve.log" | grep '^  ' | sort > "$RUNNER_TEMP/resolved"
-            if grep -E '^(Fetching|Updating|Creating working copy)' "$RUNNER_TEMP/resolve.log"; then
-              exit 1
-            fi
-            rm -rf "$RUNNER_TEMP/watt-derived-data"
-          }
-          rm -rf "$manifests"
-          resolve seed
-          cp "$RUNNER_TEMP/resolved" "$RUNNER_TEMP/resolved-seed"
-          mv "$manifests" "$RUNNER_TEMP/manifest-seed"
-          du -sh "$RUNNER_TEMP/manifest-seed"
-          for variant in warm cold cold warm; do
-            rm -rf "$manifests"
-            if [[ "$variant" == warm ]]; then
-              cp -R "$RUNNER_TEMP/manifest-seed" "$manifests"
-            fi
-            resolve "$variant"
-            diff -u "$RUNNER_TEMP/resolved-seed" "$RUNNER_TEMP/resolved"
-          done
+          set -o pipefail
+          xcodebuild build-for-testing \
+            -project Watt.xcodeproj \
+            -scheme UnitTests \
+            -destination 'platform=macOS' \
+            -showBuildTimingSummary \
+            -derivedDataPath "$RUNNER_TEMP/watt-derived-data" \
+            -clonedSourcePackagesDirPath "$PACKAGES_DIR" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGN_IDENTITY=- \
+            COMPILER_INDEX_STORE_ENABLE=NO \
+            COMPILATION_CACHE_ENABLE_CACHING=YES \
+            'OTHER_SWIFT_FLAGS=$(inherited) -driver-batch-count 5' \
+            COMPILATION_CACHE_CAS_PATH="$CAS_DIR"
+
+      - name: Run unit tests
+        run: |
+          xcodebuild test-without-building \
+            -xctestrun "$RUNNER_TEMP/watt-derived-data/Build/Products/"*.xctestrun \
+            -destination 'platform=macOS'
+
+      - name: Save compilation cache
+        if: >-
+          (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ci-cache-benchmark') &&
+          steps.compilation-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ env.CAS_DIR }}
+          key: ${{ steps.compilation-cache.outputs.cache-primary-key }}
