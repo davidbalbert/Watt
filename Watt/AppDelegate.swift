@@ -15,10 +15,12 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             UserDefaults.Keys.textInsertionPointBlinkPeriodOff: 500,
             UserDefaults.Keys.workspaceBrowserAnimationsEnabled: false,
             UserDefaults.Keys.showHiddenFiles: false,
+            UserDefaults.Keys.autosaveMode: UserDefaults.AutosaveMode.inPlace.rawValue,
         ])
 
         NSWindow.allowsAutomaticWindowTabbing = false
-        _ = DocumentController()
+        let documentController = DocumentController()
+        documentController.autosavingDelay = UserDefaults.standard.autosaveMode == .recovery ? 5 : 0
     }
 
     func applicationDidFinishLaunching(_ aNotification: Notification) {

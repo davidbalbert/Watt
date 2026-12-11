@@ -41,7 +41,34 @@ class Document: BaseDocument {
     }
 
     override class var autosavesInPlace: Bool {
-        true
+        UserDefaults.standard.autosaveMode == .inPlace
+    }
+
+    override func autosave(withImplicitCancellability autosavingIsImplicitlyCancellable: Bool, completionHandler: @escaping (Error?) -> Void) {
+        if !Self.autosavesInPlace, let fileURL, !isDraft, autosavedContentsFileURL == nil, hasUnautosavedChanges {
+            do {
+                let fileManager = FileManager.default
+                let applicationSupport = try fileManager.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+                let directory = applicationSupport
+                    .appendingPathComponent(Bundle.main.bundleIdentifier!, isDirectory: true)
+                    .appendingPathComponent("Autosaves", isDirectory: true)
+                try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
+                // Keep AppKit's recovery and cleanup bookkeeping, but never put
+                // recovery copies beside source files where build tools see them.
+                let ext = fileNameExtension(forType: autosavingFileType ?? fileType ?? "public.plain-text", saveOperation: .autosaveElsewhereOperation) ?? "txt"
+                let suffix = "-\(UUID().uuidString).\(ext)"
+                var remainingBytes = Int(NAME_MAX) - suffix.utf8.count
+                let stem = fileURL.deletingPathExtension().lastPathComponent.prefix { character in
+                    remainingBytes -= character.utf8.count
+                    return remainingBytes >= 0
+                }
+                autosavedContentsFileURL = directory.appendingPathComponent("\(stem)\(suffix)")
+            } catch {
+                completionHandler(error)
+                return
+            }
+        }
+        super.autosave(withImplicitCancellability: autosavingIsImplicitlyCancellable, completionHandler: completionHandler)
     }
 
     // NSDocument updates its window controllers, but does not emit KVO for

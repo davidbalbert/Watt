@@ -192,32 +192,165 @@ final class EditorTests: XCTestCase {
     }
 
     func testEditedIndicatorsFollowChangesAndSaveInEveryTab() throws {
-        let document = try document()
-        let editor = EditorViewController()
-        _ = editor.view
-        editor.open(document)
-        editor.open(document, duplicate: true)
         func closeButtons(in view: NSView) -> [NSButton] {
             view.subviews.flatMap { child in
                 if let button = child as? NSButton, button.accessibilityLabel() == "Close Tab" { return [button] }
                 return closeButtons(in: child)
             }
         }
-        let buttons = closeButtons(in: editor.view)
-        XCTAssertEqual(buttons.count, 2)
-        XCTAssertEqual(buttons.filter { !$0.isHidden }.count, 0, "A detached pane is not focused")
-        document.updateChangeCount(.changeDone)
-        XCTAssertTrue(buttons.allSatisfy { !$0.isHidden && $0.image != nil })
-        let token = document.changeCountToken(for: .saveOperation)
-        document.updateChangeCount(withToken: token, for: .saveOperation)
-        XCTAssertTrue(buttons.allSatisfy { $0.title == "×" })
-        XCTAssertEqual(buttons.filter { !$0.isHidden }.count, 0)
-        document.updateChangeCount(.changeDone)
-        document.updateChangeCount(.changeUndone)
-        XCTAssertTrue(buttons.allSatisfy { $0.title == "×" })
-        document.updateChangeCount(.changeRedone)
-        XCTAssertTrue(buttons.allSatisfy { !$0.isHidden && $0.image != nil })
-        document.updateChangeCount(.changeCleared)
+        let defaults = UserDefaults.standard
+        let previousMode = defaults.object(forKey: UserDefaults.Keys.autosaveMode)
+        defer { defaults.set(previousMode, forKey: UserDefaults.Keys.autosaveMode) }
+        for mode: UserDefaults.AutosaveMode in [.manual, .recovery, .inPlace] {
+            defaults.autosaveMode = mode
+            let document = try document()
+            let showsDirtyIndicators = mode != .inPlace
+            let editor = EditorViewController()
+            _ = editor.view
+            editor.open(document)
+            editor.open(document, duplicate: true)
+            let buttons = closeButtons(in: editor.view)
+            XCTAssertEqual(buttons.count, 2)
+            XCTAssertTrue(buttons.allSatisfy(\.isHidden), "A detached pane is not focused")
+            document.updateChangeCount(.changeDone)
+            XCTAssertTrue(buttons.allSatisfy { $0.isHidden == !showsDirtyIndicators })
+            XCTAssertTrue(buttons.allSatisfy { ($0.image != nil) == showsDirtyIndicators })
+            if mode == .recovery {
+                let token = document.changeCountToken(for: .autosaveElsewhereOperation)
+                document.updateChangeCount(withToken: token, for: .autosaveElsewhereOperation)
+                XCTAssertTrue(buttons.allSatisfy { !$0.isHidden && $0.image != nil })
+            }
+            let token = document.changeCountToken(for: .saveOperation)
+            document.updateChangeCount(withToken: token, for: .saveOperation)
+            XCTAssertTrue(buttons.allSatisfy { $0.title == "×" && $0.isHidden })
+            document.updateChangeCount(.changeDone)
+            document.updateChangeCount(.changeUndone)
+            XCTAssertTrue(buttons.allSatisfy { $0.title == "×" && $0.isHidden })
+            document.updateChangeCount(.changeRedone)
+            XCTAssertTrue(buttons.allSatisfy { $0.isHidden == !showsDirtyIndicators })
+            XCTAssertTrue(buttons.allSatisfy { ($0.image != nil) == showsDirtyIndicators })
+            document.updateChangeCount(.changeCleared)
+        }
+    }
+
+    func testRecoveryAutosaveLeavesOriginalUnchangedUntilExplicitSave() async throws {
+        let defaults = UserDefaults.standard
+        let previousMode = defaults.object(forKey: UserDefaults.Keys.autosaveMode)
+        defer { defaults.set(previousMode, forKey: UserDefaults.Keys.autosaveMode) }
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        for mode: UserDefaults.AutosaveMode in [.recovery, .inPlace] {
+            defaults.autosaveMode = mode
+            let url = directory.appendingPathComponent("\(mode.rawValue).txt")
+            try "original\n".write(to: url, atomically: true, encoding: .utf8)
+            let document = try Document(contentsOf: url, ofType: "public.plain-text")
+            defer {
+                document.updateChangeCount(.changeCleared)
+                document.close()
+            }
+            if case .text(let buffer) = document.storage {
+                buffer.replaceContents(with: "changed αβ\n", language: .plainText)
+            }
+            document.updateChangeCount(.changeDone)
+            try await document.autosave(withImplicitCancellability: false)
+            XCTAssertEqual(try String(contentsOf: url), mode == .inPlace ? "changed αβ\n" : "original\n")
+            XCTAssertFalse(document.hasUnautosavedChanges)
+            if mode == .recovery {
+                let recoveryURL = try XCTUnwrap(document.autosavedContentsFileURL)
+                XCTAssertEqual(recoveryURL.pathExtension, "txt")
+                let name = recoveryURL.deletingPathExtension().lastPathComponent
+                XCTAssertTrue(name.hasPrefix("recovery-"))
+                XCTAssertNotNil(UUID(uuidString: String(name.dropFirst("recovery-".count))))
+                XCTAssertEqual(try String(contentsOf: recoveryURL), "changed αβ\n")
+                let autosaveDirectory = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: false)
+                    .appendingPathComponent("is.dave.Watt/Autosaves", isDirectory: true)
+                XCTAssertEqual(recoveryURL.deletingLastPathComponent().resolvingSymlinksInPath(), autosaveDirectory.resolvingSymlinksInPath())
+                XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: directory.path), [url.lastPathComponent])
+                XCTAssertTrue(document.isDocumentEdited)
+                try await document.save(to: url, ofType: "public.plain-text", for: .saveOperation)
+                XCTAssertFalse(FileManager.default.fileExists(atPath: recoveryURL.path))
+                XCTAssertNil(document.autosavedContentsFileURL)
+            } else {
+                try await document.save(to: url, ofType: "public.plain-text", for: .saveOperation)
+            }
+            XCTAssertEqual(try String(contentsOf: url), "changed αβ\n")
+            XCTAssertFalse(document.isDocumentEdited)
+        }
+    }
+
+    func testRecoveryAutosavesKeepSameNamedAndUntitledDocumentsSeparate() async throws {
+        let defaults = UserDefaults.standard
+        let previousMode = defaults.object(forKey: UserDefaults.Keys.autosaveMode)
+        defaults.autosaveMode = .recovery
+        defer { defaults.set(previousMode, forKey: UserDefaults.Keys.autosaveMode) }
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var documents: [Document] = []
+        defer {
+            for document in documents {
+                document.updateChangeCount(.changeCleared)
+                document.close()
+            }
+        }
+        var recoveryURLs: Set<URL> = []
+        let longStem = String(repeating: "🦊", count: 60)
+        for index in 0..<3 {
+            let document: Document
+            if index < 2 {
+                let folder = directory.appendingPathComponent("\(index)")
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                let url = folder.appendingPathComponent("\(longStem).txt")
+                try "original \(index)\n".write(to: url, atomically: true, encoding: .utf8)
+                document = try Document(contentsOf: url, ofType: "public.plain-text")
+            } else {
+                document = try Document(type: "public.plain-text")
+            }
+            documents.append(document)
+            if case .text(let buffer) = document.storage {
+                buffer.replaceContents(with: "recovered \(index) β\n", language: .plainText)
+            }
+            document.updateChangeCount(.changeDone)
+            try await document.autosave(withImplicitCancellability: false)
+            let recoveryURL = try XCTUnwrap(document.autosavedContentsFileURL)
+            if index == 2 {
+                let untitledDirectory = recoveryURL.deletingLastPathComponent().resolvingSymlinksInPath()
+                XCTAssertFalse(recoveryURLs.contains { $0.deletingLastPathComponent().resolvingSymlinksInPath() == untitledDirectory })
+            } else {
+                // 53 four-byte characters fit alongside the hyphen, UUID and .txt.
+                let prefix = String(repeating: "🦊", count: 53) + "-"
+                let name = recoveryURL.deletingPathExtension().lastPathComponent
+                XCTAssertTrue(name.hasPrefix(prefix))
+                XCTAssertNotNil(UUID(uuidString: String(name.dropFirst(prefix.count))))
+                XCTAssertEqual(recoveryURL.pathExtension, "txt")
+            }
+            XCTAssertTrue(recoveryURLs.insert(recoveryURL).inserted)
+        }
+        for (index, document) in documents.enumerated() {
+            let recoveryURL = try XCTUnwrap(document.autosavedContentsFileURL)
+            let recovered = try Document(for: document.fileURL, withContentsOf: recoveryURL, ofType: "public.plain-text")
+            XCTAssertEqual(recovered.fileURL, document.fileURL)
+            XCTAssertEqual(recovered.autosavedContentsFileURL, recoveryURL)
+            if case .text(let buffer) = recovered.storage {
+                XCTAssertEqual(String(buffer.text), "recovered \(index) β\n")
+                buffer.replaceContents(with: "recovered again \(index)\n", language: .plainText)
+            } else {
+                XCTFail("Recovery must restore a text buffer")
+            }
+            recovered.updateChangeCount(.changeDone)
+            try await recovered.autosave(withImplicitCancellability: false)
+            XCTAssertEqual(recovered.autosavedContentsFileURL, recoveryURL)
+            XCTAssertEqual(try String(contentsOf: recoveryURL), "recovered again \(index)\n")
+            if let url = document.fileURL {
+                XCTAssertEqual(try String(contentsOf: url), "original \(index)\n")
+            }
+            let savedURL = document.fileURL ?? directory.appendingPathComponent("Saved draft.txt")
+            try await recovered.save(to: savedURL, ofType: "public.plain-text", for: .saveOperation)
+            XCTAssertEqual(try String(contentsOf: savedURL), "recovered again \(index)\n")
+            XCTAssertFalse(FileManager.default.fileExists(atPath: recoveryURL.path))
+            recovered.close()
+        }
     }
 
     func testSwitchingDocumentsUpdatesWindowTitleAndClosingBackgroundKeepsOthers() async throws {

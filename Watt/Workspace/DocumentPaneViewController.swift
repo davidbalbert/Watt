@@ -52,7 +52,7 @@ final class DocumentPaneViewController: NSViewController, NSMenuDelegate {
         viewportWidth = tabViewport.widthAnchor.constraint(equalToConstant: 0)
         NSLayoutConstraint.activate([
             tabViewport.topAnchor.constraint(equalTo: root.contentView.topAnchor),
-            tabViewport.heightAnchor.constraint(equalToConstant: 34),
+            tabViewport.heightAnchor.constraint(equalToConstant: DocumentTabView.height),
             viewportWidth,
             overflowButton.topAnchor.constraint(equalTo: tabViewport.topAnchor),
             overflowButton.bottomAnchor.constraint(equalTo: tabViewport.bottomAnchor),
@@ -149,14 +149,14 @@ final class DocumentPaneViewController: NSViewController, NSMenuDelegate {
         let totalWidth = widths.reduce(0, +)
         let offset = widths.prefix(firstVisibleTab).reduce(0, +)
         tabStrip.frame = NSRect(x: rtl ? visibleWidth - totalWidth + offset : -offset,
-                               y: 0, width: totalWidth, height: 34)
+                               y: 0, width: totalWidth, height: DocumentTabView.height)
         NSAnimationContext.runAnimationGroup { context in
             context.duration = animated && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0.14 : 0
             context.timingFunction = CAMediaTimingFunction(name: .easeOut)
             var position: CGFloat = 0
             for (index, tabView) in tabViews.enumerated() {
                 let width = widths[index]
-                let frame = NSRect(x: rtl ? totalWidth - position - width : position, y: 0, width: width, height: 34)
+                let frame = NSRect(x: rtl ? totalWidth - position - width : position, y: 0, width: width, height: DocumentTabView.height)
                 position += width
                 if context.duration > 0 { tabView.animator().frame = frame }
                 else { tabView.frame = frame }
@@ -327,7 +327,7 @@ private final class PaneDropView: NSView {
         bounds.fill()
         let pixel = 1 / (window?.backingScaleFactor ?? 2)
         NSColor.editorSeparator.setFill()
-        NSRect(x: 0, y: 34 - pixel, width: bounds.width, height: pixel).fill()
+        NSRect(x: 0, y: DocumentTabView.height - pixel, width: bounds.width, height: pixel).fill()
     }
 
     override func resizeSubviews(withOldSize oldSize: NSSize) {

@@ -56,6 +56,24 @@ See [this YouTube playlist](https://www.youtube.com/playlist?list=PLlwwvfE7L-7mS
 - Copy Developer.xcconfig.example to Developer.xcconfig and set CODE_SIGN_IDENTITY and DEVELOPMENT_TEAM appropriately.
 - Open Watt.xcodeproj in Xcode.
 
+### Autosaving
+
+Until Watt has a settings pane, choose a saving mode with the `autosaveMode` user default, then relaunch Watt:
+
+```sh
+defaults write is.dave.Watt autosaveMode -string recovery
+```
+
+| Value | Behavior | Dirty dots and dimmed proxy icons |
+| --- | --- | --- |
+| `manual` | Save explicitly with ⌘S; no automatic recovery saves. | Shown for unsaved changes. |
+| `recovery` | Save explicitly with ⌘S; AppKit periodically saves recovery copies elsewhere, leaving the original file unchanged. The autosaving delay is 5 seconds; AppKit controls the exact scheduling. | Shown until explicitly saved, even after a recovery autosave. |
+| `inPlace` (default) | AppKit automatically saves changes to the original file. Untitled documents are protected separately until named and saved. | Hidden, matching AppKit's autosave-in-place behavior. |
+
+Recovery copies for named files use the original file's stem, a UUID, and the autosave file extension. Watt puts them in its Application Support folder (`~/Library/Application Support/is.dave.Watt/Autosaves` outside a sandbox), so Git and build tools don't see extra files in your project. AppKit still chooses where to autosave untitled documents, reopens recovery copies after a crash, and removes them when you save or discard changes.
+
+The macOS “Ask to keep changes when closing documents” setting still controls AppKit's close-time confirmation for autosave-in-place documents; it does not stop automatic writes during editing.
+
 ## License
 
 Watt is copyright David Albert and released under the terms of the MIT License. See LICENSE.txt for details.

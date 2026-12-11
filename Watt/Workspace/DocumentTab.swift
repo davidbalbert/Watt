@@ -16,6 +16,7 @@ final class DocumentTab {
 
 final class DocumentTabView: NSView, NSDraggingSource {
     static let pasteboardType = NSPasteboard.PasteboardType("com.davidbalbert.Watt.document-tab")
+    static let height: CGFloat = 28
     private static let editedDot: NSImage = {
         let image = NSImage(size: NSSize(width: 20, height: 20), flipped: false) { _ in
             NSColor.black.setFill()
@@ -62,7 +63,7 @@ final class DocumentTabView: NSView, NSDraggingSource {
             proxy = NSButton(frame: .zero)
             isNativeProxy = false
         }
-        super.init(frame: NSRect(x: 0, y: 0, width: 180, height: 34))
+        super.init(frame: NSRect(x: 0, y: 0, width: 180, height: Self.height))
         wantsLayer = true
         setAccessibilityElement(true)
         setAccessibilityRole(.radioButton)
@@ -114,9 +115,9 @@ final class DocumentTabView: NSView, NSDraggingSource {
         }
         // Equal 30pt padding around the icon/title group reserves the leading
         // close slot even when its control is hidden. Mirror all three together.
-        closeButton.frame = frame(6, 7, 20, 20)
-        proxy.frame = frame(30, 9, 16, 16)
-        nameField.frame = frame(51, 9, max(0, bounds.width - 81), 17)
+        closeButton.frame = frame(6, (bounds.height - 20) / 2, 20, 20)
+        proxy.frame = frame(30, (bounds.height - 16) / 2, 16, 16)
+        nameField.frame = frame(51, ceil((bounds.height - 17) / 2), max(0, bounds.width - 81), 17)
         nameField.alignment = userInterfaceLayoutDirection == .rightToLeft ? .right : .left
         needsDisplay = true
     }
@@ -137,6 +138,9 @@ final class DocumentTabView: NSView, NSDraggingSource {
 
     func update() {
         let document = tab.document
+        // AppKit reserves the classic dirty dot and faded proxy for documents
+        // that require an explicit save, even before an in-place autosave runs.
+        let showsEditedState = document.isDocumentEdited && !type(of: document).autosavesInPlace
         // The buffer's theme is independent of the chrome's appearance. A light
         // buffer in Dark Mode still needs a light, readable attached tab.
         if isSelected, let background = pane?.contentBackgroundColor.usingColorSpace(.deviceRGB) {
@@ -156,12 +160,12 @@ final class DocumentTabView: NSView, NSDraggingSource {
             let selector = NSSelectorFromString("setDocumentEdited:")
             if proxy.responds(to: selector) {
                 typealias Setter = @convention(c) (AnyObject, Selector, Bool) -> Void
-                unsafeBitCast(proxy.method(for: selector), to: Setter.self)(proxy, selector, document.isDocumentEdited)
+                unsafeBitCast(proxy.method(for: selector), to: Setter.self)(proxy, selector, showsEditedState)
             }
         } else {
             proxy.image = document.fileURL.map { NSWorkspace.shared.icon(forFile: $0.path) }
                 ?? NSImage(named: NSImage.multipleDocumentsName)
-            proxy.alphaValue = document.isDocumentEdited ? 0.5 : 1
+            proxy.alphaValue = showsEditedState ? 0.5 : 1
         }
         let active = window?.isMainWindow == true && NSApp.isActive
         let focused = pane?.editor?.focusedPane === pane && active
@@ -169,12 +173,12 @@ final class DocumentTabView: NSView, NSDraggingSource {
         nameField.font = .systemFont(ofSize: 12, weight: isSelected && focused ? .medium : .regular)
         proxy.isHidden = dragging
         nameField.isHidden = dragging
-        let showsEditedDot = !hovering && document.isDocumentEdited
+        let showsEditedDot = !hovering && showsEditedState
         closeButton.title = showsEditedDot ? "" : "×"
         closeButton.image = showsEditedDot ? Self.editedDot : nil
         closeButton.imagePosition = showsEditedDot ? .imageOnly : .noImage
         closeButton.contentTintColor = showsEditedDot && focused ? .labelColor : .secondaryLabelColor
-        closeButton.isHidden = dragging || (!hovering && !(isSelected && focused) && !document.isDocumentEdited)
+        closeButton.isHidden = dragging || (!hovering && !(isSelected && focused) && !showsEditedState)
         needsDisplay = true
     }
 
@@ -209,7 +213,7 @@ final class DocumentTabView: NSView, NSDraggingSource {
         }
         if showsTrailingSeparator && !dragging {
             NSRect(x: userInterfaceLayoutDirection == .rightToLeft ? 0 : bounds.width - pixel,
-                   y: 10, width: pixel, height: bounds.height - 18).fill()
+                   y: 8, width: pixel, height: bounds.height - 16).fill()
         }
     }
 
