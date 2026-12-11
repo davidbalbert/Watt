@@ -31,7 +31,20 @@ struct Rope: BTree {
     }
 }
 
-struct RopeSummary: BTreeSummary {
+// The compiler checks that root, and everything in a Rope's nodes, is Sendable.
+// It can't check bounds: Rope.Index refers to root's nodes through weak and
+// unowned references, so indices aren't Sendable. But a rope's bounds only refer
+// to its own root, which it retains. When two ropes share nodes, neither can edit
+// them in place, so it's safe to read bounds on another thread.
+extension Rope: @unchecked Sendable {}
+
+// Rope's @unchecked conformance doesn't check root. This does.
+private func checkRootIsSendable() {
+    func isSendable<T: Sendable>(_: T.Type) {}
+    isSendable(BTreeNode<RopeSummary>.self)
+}
+
+struct RopeSummary: BTreeSummary, Sendable {
     var utf16: Int
     var scalars: Int
     var leadingChars: Int
@@ -74,7 +87,7 @@ extension RopeSummary: BTreeDefaultMetric {
 }
 
 
-struct Chunk: BTreeLeaf {
+struct Chunk: BTreeLeaf, Sendable {
     static var needsFixupOnAppend: Bool {
         true
     }
