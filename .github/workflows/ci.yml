@@ -41,18 +41,26 @@ jobs:
           key: compilation-cache-${{ steps.xcode.outputs.version }}-${{ github.sha }}
           restore-keys: compilation-cache-${{ steps.xcode.outputs.version }}-
 
-      - name: Run Watt tests
+      - name: Build unit tests
         run: |
           set -o pipefail
-          xcodebuild test \
+          xcodebuild build-for-testing \
             -project Watt.xcodeproj \
-            -scheme WattTests \
+            -scheme UnitTests \
             -destination 'platform=macOS' \
+            -showBuildTimingSummary \
+            -derivedDataPath "$RUNNER_TEMP/watt-derived-data" \
             -clonedSourcePackagesDirPath "$PACKAGES_DIR" \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGN_IDENTITY=- \
             COMPILATION_CACHE_ENABLE_CACHING=YES \
             COMPILATION_CACHE_CAS_PATH="$CAS_DIR"
+
+      - name: Run unit tests
+        run: |
+          xcodebuild test-without-building \
+            -xctestrun "$RUNNER_TEMP/watt-derived-data/Build/Products/"*.xctestrun \
+            -destination 'platform=macOS'
 
       - name: Save compilation cache
         if: github.ref == 'refs/heads/main'
@@ -60,7 +68,3 @@ jobs:
         with:
           path: ${{ env.CAS_DIR }}
           key: compilation-cache-${{ steps.xcode.outputs.version }}-${{ github.sha }}
-
-      - name: Run StandardKeyBindingResponder tests
-        working-directory: StandardKeyBindingResponder
-        run: swift test
