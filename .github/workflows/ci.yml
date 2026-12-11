@@ -17,6 +17,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          fetch-depth: 0
           submodules: true
 
       - name: Set up cache paths
@@ -42,35 +43,60 @@ jobs:
           key: compilation-cache-${{ steps.xcode.outputs.version }}-${{ github.sha }}
           restore-keys: compilation-cache-${{ steps.xcode.outputs.version }}-
 
-      # Keep Swift's cacheable batches stable across runners with different CPU counts.
-      - name: Build unit tests
+      - name: Compare fresh and persistent build state
         run: |
           set -o pipefail
-          xcodebuild build-for-testing \
-            -project Watt.xcodeproj \
-            -scheme UnitTests \
-            -destination 'platform=macOS' \
-            -showBuildTimingSummary \
-            -derivedDataPath "$RUNNER_TEMP/watt-derived-data" \
-            -clonedSourcePackagesDirPath "$PACKAGES_DIR" \
-            CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGN_IDENTITY=- \
-            COMPILER_INDEX_STORE_ENABLE=NO \
-            COMPILATION_CACHE_ENABLE_CACHING=YES \
-            'OTHER_SWIFT_FLAGS=$(inherited) -driver-batch-count 5' \
-            COMPILATION_CACHE_CAS_PATH="$CAS_DIR"
+          edit=717c4c7cafbf3472ce223f05f77dad1c77f76256
+          source_file=Watt/Rope/BTree.swift
+          dd="$RUNNER_TEMP/watt-derived-data"
+          archive="$RUNNER_TEMP/derived-data.tar.zst"
+          build() {
+            local label="$1" start="$SECONDS" log="$RUNNER_TEMP/build-$1.log"
+            if ! xcodebuild build-for-testing \
+              -project Watt.xcodeproj -scheme UnitTests -destination 'platform=macOS' \
+              -showBuildTimingSummary -derivedDataPath "$dd" \
+              -clonedSourcePackagesDirPath "$PACKAGES_DIR" \
+              CODE_SIGNING_ALLOWED=NO CODE_SIGN_IDENTITY=- COMPILER_INDEX_STORE_ENABLE=NO \
+              COMPILATION_CACHE_ENABLE_CACHING=YES \
+              'OTHER_SWIFT_FLAGS=$(inherited) -driver-batch-count 5' \
+              COMPILATION_CACHE_CAS_PATH="$CAS_DIR" > "$log" 2>&1; then
+              tail -100 "$log"
+              exit 1
+            fi
+            printf 'DerivedData build %s: %ss\n' "$label" "$((SECONDS - start))"
+            grep -E 'hits /|SwiftCompile \(|SwiftDriver \(|ScanDependencies \(|Ld \(' "$log" || true
+          }
+          cp "$source_file" "$RUNNER_TEMP/edited-btree.swift"
+          git diff "$edit^" "$edit" -- "$source_file" | git apply --reverse
+          build seed
+
+          start=$SECONDS
+          tar -C "$RUNNER_TEMP" -cf - watt-derived-data | zstd -q -T0 -o "$archive"
+          printf 'DerivedData archive: %s bytes in %ss\n' "$(wc -c < "$archive")" "$((SECONDS - start))"
+          mv "$dd" "$dd-seed"
+          mv "$CAS_DIR" "$CAS_DIR-seed"
+          cat "$RUNNER_TEMP/edited-btree.swift" > "$source_file"
+          git diff --exit-code -- "$source_file"
+
+          for variant in retained fresh fresh retained restored; do
+            rm -rf "$dd" "$CAS_DIR"
+            cp -cpR "$CAS_DIR-seed" "$CAS_DIR"
+            case "$variant" in
+              retained) cp -cpR "$dd-seed" "$dd" ;;
+              restored)
+                find Watt WattTests Watt.xcodeproj StandardKeyBindingResponder TreeSitterLanguages \
+                  -name .git -prune -o -type f -exec touch {} +
+                touch Watt.xcconfig LLDBInitFile
+                start=$SECONDS
+                zstd -q -dc "$archive" | tar -C "$RUNNER_TEMP" -xf -
+                printf 'DerivedData archive extraction: %ss\n' "$((SECONDS - start))"
+                ;;
+            esac
+            build "$variant"
+          done
 
       - name: Run unit tests
         run: |
           xcodebuild test-without-building \
             -xctestrun "$RUNNER_TEMP/watt-derived-data/Build/Products/"*.xctestrun \
             -destination 'platform=macOS'
-
-      - name: Save compilation cache
-        if: >-
-          (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ci-cache-benchmark') &&
-          steps.compilation-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v6
-        with:
-          path: ${{ env.CAS_DIR }}
-          key: ${{ steps.compilation-cache.outputs.cache-primary-key }}
