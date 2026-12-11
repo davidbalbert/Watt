@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, ci-cache-benchmark]
   pull_request:
 
 # A new push to a PR cancels that PR's older run. Runs on main always finish
@@ -32,9 +32,10 @@ jobs:
           path: ${{ env.PACKAGES_DIR }}
           key: packages-${{ hashFiles('Watt.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
 
-      # Compiled output is keyed by input contents, so a cache from any earlier
-      # main build is safe to reuse. Only main saves, so PRs don't fill the quota.
+      # PRs restore but do not save. The benchmark branch can seed its own
+      # cache without merging experimental settings into main.
       - name: Restore compilation cache
+        id: compilation-cache
         uses: actions/cache/restore@v6
         with:
           path: ${{ env.CAS_DIR }}
@@ -66,8 +67,10 @@ jobs:
             -destination 'platform=macOS'
 
       - name: Save compilation cache
-        if: github.ref == 'refs/heads/main'
+        if: >-
+          (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ci-cache-benchmark') &&
+          steps.compilation-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with:
           path: ${{ env.CAS_DIR }}
-          key: compilation-cache-${{ steps.xcode.outputs.version }}-${{ github.sha }}
+          key: ${{ steps.compilation-cache.outputs.cache-primary-key }}
