@@ -670,7 +670,7 @@ extension AttributedSubrope {
 // MARK: - Attribute transformation
 
 extension AttributedRope {
-    struct AttributeTransformer<T> where T: AttributedRopeKey {
+    struct AttributeTransformer<T>: ~Copyable where T: AttributedRopeKey {
         let run: Runs.Run
         var builder: SpansBuilder<Attributes>
 
@@ -996,7 +996,7 @@ fileprivate func attributes(forReplacementRange range: Range<AttributedRope.Inde
 // MARK: - Builder
 
 extension AttributedRope {
-    struct Builder {
+    struct Builder: ~Copyable {
         var rb: RopeBuilder
         var sb: BTreeBuilder<Spans<Attributes>>
 
@@ -1139,9 +1139,16 @@ extension AttributedRope {
     init(_ attrString: NSAttributedString, merging attributes: AttributedRope.Attributes = .init()) {
         let text = Rope(attrString.string)
 
-        var b = SpansBuilder<Attributes>(totalCount: text.utf8.count)
+        // SpansBuilder is noncopyable, and the compiler can't check one captured by an
+        // Objective-C block, so collect the runs first.
+        var runs: [(Attributes, Range<Int>)] = []
         attrString.enumerateAttributes(in: NSRange(location: 0, length: attrString.length), options: []) { attrs, range, _ in
-            b.add(Attributes(attrs).merging(attributes), covering: Range(unvalidatedRange: Range(range, in: text)!))
+            runs.append((Attributes(attrs).merging(attributes), Range(unvalidatedRange: Range(range, in: text)!)))
+        }
+
+        var b = SpansBuilder<Attributes>(totalCount: text.utf8.count)
+        for (attrs, range) in runs {
+            b.add(attrs, covering: range)
         }
 
         self.text = text

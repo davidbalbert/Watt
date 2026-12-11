@@ -747,7 +747,7 @@ extension BTreeMetric<RopeSummary> where Self == Rope.NewlinesMetric {
 
 // An optimized builder that handles grapheme breaking and skips unnecessary
 // calls to fixup.
-struct RopeBuilder {
+struct RopeBuilder: ~Copyable {
     var b: BTreeBuilder<Rope>
     var breaker: Rope.GraphemeBreaker
 
