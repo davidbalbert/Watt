@@ -356,12 +356,14 @@ final class AttributedRopeTests: XCTestCase {
         var s = AttributedRope("Hello, world!")
         s.font = .systemFont(ofSize: 12)
         XCTAssertEqual(s.runs.count, 1)
+        let snapshot = s
 
         var new = AttributedRope("!")
         new.font = .systemFont(ofSize: 14)
 
         s.replaceSubrange(s.index(at: 5)..<s.index(at: 7), with: new)
         XCTAssertEqual(String(s.text), "Hello!world!")
+        XCTAssertEqual(NSAttributedString(snapshot), NSAttributedString(string: "Hello, world!", attributes: [.font: NSFont.systemFont(ofSize: 12)]))
 
         XCTAssertEqual(s.runs.count, 3)
 
