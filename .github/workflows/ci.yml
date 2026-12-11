@@ -2,128 +2,85 @@ name: CI
 
 on:
   push:
-    branches: [main, ci-cache-benchmark]
-  pull_request:
+    branches: [ci-cache-benchmark]
 
-# A new push to a PR cancels that PR's older run. Runs on main always finish
-# so they can save the compilation cache.
-concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+env:
+  PHASE: seed
 
 jobs:
-  sample-runner:
-    if: github.ref == 'refs/heads/ci-cache-benchmark'
+  cross-core-cache:
     runs-on: macos-latest
     strategy:
+      fail-fast: false
       matrix:
-        sample: [1, 2, 3, 4, 5, 6]
+        sample: [1]
     steps:
-      - name: Read VM CPU counts
-        run: sysctl hw.ncpu hw.logicalcpu hw.logicalcpu_max hw.physicalcpu hw.physicalcpu_max
-
-  test:
-    runs-on: macos-latest
-    steps:
-      - name: Read VM CPU counts
-        run: sysctl hw.ncpu hw.logicalcpu hw.logicalcpu_max hw.physicalcpu hw.physicalcpu_max
-
+      - name: Identify runner
+        id: runner
+        run: |
+          cores=$(sysctl -n hw.logicalcpu)
+          printf 'Logical CPUs: %s; image: %s\n' "$cores" "$ImageVersion"
+          xcodebuild -version
+          if [[ "$PHASE:$cores" == seed:3 || "$PHASE:$cores" == probe:5 ]]; then
+            echo 'eligible=true' >> "$GITHUB_OUTPUT"
+          fi
+          echo "version=$(xcodebuild -version | awk 'NR==1{v=$2} NR==2{b=$3} END{print v "-" b}')" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v7
+        if: steps.runner.outputs.eligible == 'true'
         with:
           submodules: true
-
-      - name: Set up cache paths
-        id: xcode
-        run: |
-          echo "PACKAGES_DIR=$RUNNER_TEMP/packages" >> "$GITHUB_ENV"
-          echo "CAS_DIR=$RUNNER_TEMP/compilation-cache" >> "$GITHUB_ENV"
-          echo "version=$(xcodebuild -version | awk 'NR==1{v=$2} NR==2{b=$3} END{print v "-" b}')" >> "$GITHUB_OUTPUT"
-
-      - name: Cache Swift packages
-        uses: actions/cache@v6
+      - uses: actions/cache/restore@v6
+        if: steps.runner.outputs.eligible == 'true'
         with:
-          path: ${{ env.PACKAGES_DIR }}
+          path: ${{ runner.temp }}/packages
           key: packages-${{ hashFiles('Watt.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
-
-      - name: Cache evaluated SwiftPM manifests
-        id: manifests
-        uses: actions/cache@v6
-        with:
-          path: ~/Library/Caches/org.swift.swiftpm/manifests
-          key: swiftpm-manifests-${{ steps.xcode.outputs.version }}-${{ hashFiles('**/Package*.swift', 'Watt.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
-
-      # PRs restore but do not save. The benchmark branch can seed its own
-      # cache without merging experimental settings into main.
-      - name: Restore compilation cache
-        id: compilation-cache
+      - name: Restore both compilation caches
+        if: env.PHASE == 'probe' && steps.runner.outputs.eligible == 'true'
         uses: actions/cache/restore@v6
         with:
-          path: ${{ env.CAS_DIR }}
-          key: compilation-cache-${{ steps.xcode.outputs.version }}-${{ github.sha }}
-          restore-keys: compilation-cache-${{ steps.xcode.outputs.version }}-
-
-      - name: Build unit tests
+          path: ${{ runner.temp }}/cross-core-cas
+          key: cross-core-v1-${{ steps.runner.outputs.version }}
+          fail-on-cache-miss: true
+      - name: Build with default and fixed batches
+        if: steps.runner.outputs.eligible == 'true'
+        shell: bash
+        env:
+          SAMPLE: ${{ matrix.sample }}
         run: |
-          set -o pipefail
-          manifests="$HOME/Library/Caches/org.swift.swiftpm/manifests"
-          stable_tmp="$RUNNER_TEMP/watt-tmp/"
-          mkdir -p "$stable_tmp"
-          xcode_env=(env -i "HOME=$HOME" "USER=$USER" "LOGNAME=$LOGNAME"
-            PATH=/usr/bin:/bin:/usr/sbin:/sbin "TMPDIR=$stable_tmp"
+          dd="$RUNNER_TEMP/watt-derived-data"
+          packages="$RUNNER_TEMP/packages"
+          mkdir -p "$RUNNER_TEMP/watt-tmp"
+          clean_env=(env -i "HOME=$HOME" "USER=$USER" "LOGNAME=$LOGNAME"
+            PATH=/usr/bin:/bin:/usr/sbin:/sbin "TMPDIR=$RUNNER_TEMP/watt-tmp/"
             "DEVELOPER_DIR=$(xcode-select --print-path)" CI=true)
-          manifest_count() {
-            if [[ -f "$manifests/manifest.db" ]]; then
-              sqlite3 -readonly "$manifests/manifest.db" 'SELECT count(*) FROM MANIFEST_CACHE;'
-            else
-              echo 0
-            fi
-          }
-          printf 'Manifest rows before build: %s\n' "$(manifest_count)"
-          "${xcode_env[@]}" xcodebuild build-for-testing \
-            -project Watt.xcodeproj \
-            -scheme UnitTests \
-            -destination 'platform=macOS' \
-            -showBuildTimingSummary \
-            -derivedDataPath "$RUNNER_TEMP/watt-derived-data" \
-            -clonedSourcePackagesDirPath "$PACKAGES_DIR" \
-            CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGN_IDENTITY=- \
-            COMPILER_INDEX_STORE_ENABLE=NO \
-            COMPILATION_CACHE_ENABLE_CACHING=YES \
-            'OTHER_SWIFT_FLAGS=$(inherited) -driver-batch-count 5' \
-            COMPILATION_CACHE_CAS_PATH="$CAS_DIR"
-          printf 'Manifest rows after build: %s\n' "$(manifest_count)"
-
-          if [[ '${{ steps.manifests.outputs.cache-hit }}' == true ]]; then
-            cp -pR "$manifests" "$RUNNER_TEMP/manifests-snapshot"
-            for variant in warm cold cold warm; do
-              rm -rf "$manifests" "$RUNNER_TEMP/manifest-probe-dd"
-              if [[ "$variant" == warm ]]; then
-                cp -pR "$RUNNER_TEMP/manifests-snapshot" "$manifests"
-              fi
-              start=$SECONDS
-              if ! "${xcode_env[@]}" xcodebuild -resolvePackageDependencies \
-                -project Watt.xcodeproj -scheme UnitTests \
-                -derivedDataPath "$RUNNER_TEMP/manifest-probe-dd" \
-                -clonedSourcePackagesDirPath "$PACKAGES_DIR" > "$RUNNER_TEMP/manifest-probe.log" 2>&1; then
-                cat "$RUNNER_TEMP/manifest-probe.log"
-                exit 1
-              fi
-              printf 'Manifest probe %s: %ss\n' "$variant" "$((SECONDS - start))"
-            done
+          project=(-project Watt.xcodeproj -scheme UnitTests -clonedSourcePackagesDirPath "$packages")
+          "${clean_env[@]}" xcodebuild -resolvePackageDependencies "${project[@]}" \
+            -derivedDataPath "$RUNNER_TEMP/resolution-dd"
+          order=(default fixed)
+          if [[ "$PHASE" == probe ]] && (( SAMPLE % 2 == 0 )); then
+            order=(fixed default)
           fi
-
-      - name: Run unit tests
-        run: |
-          xcodebuild test-without-building \
-            -xctestrun "$RUNNER_TEMP/watt-derived-data/Build/Products/"*.xctestrun \
-            -destination 'platform=macOS'
-
-      - name: Save compilation cache
-        if: >-
-          (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ci-cache-benchmark') &&
-          steps.compilation-cache.outputs.cache-hit != 'true'
+          for variant in "${order[@]}"; do
+            flags=()
+            if [[ "$variant" == fixed ]]; then
+              flags=('OTHER_SWIFT_FLAGS=$(inherited) -driver-batch-count 5')
+            fi
+            rm -rf "$dd"
+            log="$RUNNER_TEMP/$variant.log"
+            start=$SECONDS
+            "${clean_env[@]}" xcodebuild build-for-testing "${project[@]}" \
+              -destination 'platform=macOS' -derivedDataPath "$dd" -showBuildTimingSummary \
+              CODE_SIGNING_ALLOWED=NO CODE_SIGN_IDENTITY=- COMPILER_INDEX_STORE_ENABLE=NO \
+              COMPILATION_CACHE_ENABLE_CACHING=YES \
+              "COMPILATION_CACHE_CAS_PATH=$RUNNER_TEMP/cross-core-cas/$variant" \
+              "${flags[@]}" | tee "$log"
+            printf 'RESULT %s: %ss; %s hits; %s misses\n' "$variant" "$((SECONDS - start))" \
+              "$(grep -Ec '^Cache hit[[:space:]]*$' "$log" || true)" \
+              "$(grep -Ec '^Cache miss[[:space:]]*$' "$log" || true)"
+          done
+      - name: Save both three-core compilation caches
+        if: env.PHASE == 'seed' && steps.runner.outputs.eligible == 'true'
         uses: actions/cache/save@v6
         with:
-          path: ${{ env.CAS_DIR }}
-          key: ${{ steps.compilation-cache.outputs.cache-primary-key }}
+          path: ${{ runner.temp }}/cross-core-cas
+          key: cross-core-v1-${{ steps.runner.outputs.version }}
