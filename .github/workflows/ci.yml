@@ -32,55 +32,34 @@ jobs:
           path: ${{ env.PACKAGES_DIR }}
           key: packages-${{ hashFiles('Watt.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
 
-      - name: Restore main compilation cache
-        uses: actions/cache/restore@v6
-        with:
-          path: ${{ env.CAS_DIR }}
-          key: compilation-cache-${{ steps.xcode.outputs.version }}-e1358459a8286fe1d913be3e700e84a7f0ed5527
-          fail-on-cache-miss: true
-
-      - name: Set aside main compilation cache
-        run: mv "$CAS_DIR" "$CAS_DIR-main"
-
-      - name: Restore benchmark compilation cache
-        uses: actions/cache/restore@v6
-        with:
-          path: ${{ env.CAS_DIR }}
-          key: compilation-cache-${{ steps.xcode.outputs.version }}-1b84f1646d1f77be0d88fd9686956dc9649fed9e
-          fail-on-cache-miss: true
-
-      - name: Compare warm Xcode builds on one runner
+      - name: Compare cold and warm SwiftPM manifest caches
         run: |
-          mv "$CAS_DIR" "$CAS_DIR-stacked"
-          printf 'Logical CPUs: %s\n' "$(sysctl -n hw.logicalcpu)"
-          for variant in stacked main main stacked; do
-            rm -rf "$RUNNER_TEMP/watt-derived-data" "$CAS_DIR"
-            cp -cR "$CAS_DIR-$variant" "$CAS_DIR"
-            flags=()
-            if [[ "$variant" == stacked ]]; then
-              flags+=(COMPILER_INDEX_STORE_ENABLE=NO 'OTHER_SWIFT_FLAGS=$(inherited) -driver-batch-count 5')
-            fi
-            start=$(date +%s)
-            if ! xcodebuild build-for-testing \
-              -project Watt.xcodeproj \
-              -scheme UnitTests \
-              -destination 'platform=macOS' \
-              -showBuildTimingSummary \
+          manifests="$HOME/Library/Caches/org.swift.swiftpm/manifests"
+          resolve() {
+            local start="$SECONDS"
+            if ! xcodebuild -resolvePackageDependencies -project Watt.xcodeproj -scheme UnitTests \
               -derivedDataPath "$RUNNER_TEMP/watt-derived-data" \
-              -clonedSourcePackagesDirPath "$PACKAGES_DIR" \
-              CODE_SIGNING_ALLOWED=NO CODE_SIGN_IDENTITY=- \
-              COMPILATION_CACHE_ENABLE_CACHING=YES COMPILATION_CACHE_CAS_PATH="$CAS_DIR" \
-              "${flags[@]}" > "$RUNNER_TEMP/ab-build.log" 2>&1; then
-              tail -120 "$RUNNER_TEMP/ab-build.log"
+              -clonedSourcePackagesDirPath "$PACKAGES_DIR" > "$RUNNER_TEMP/resolve.log" 2>&1; then
+              cat "$RUNNER_TEMP/resolve.log"
               exit 1
             fi
-            printf 'A/B result %s: %ss\n' "$variant" "$(( $(date +%s) - start ))"
-            grep 'hits /' "$RUNNER_TEMP/ab-build.log"
-            grep -A10 'Build Timing Summary' "$RUNNER_TEMP/ab-build.log"
+            printf 'Manifest result %s: %ss\n' "$1" "$((SECONDS - start))"
+            sed -n '/^Resolved source packages:/,$p' "$RUNNER_TEMP/resolve.log" | grep '^  ' | sort > "$RUNNER_TEMP/resolved"
+            if grep -E '^(Fetching|Updating|Creating working copy)' "$RUNNER_TEMP/resolve.log"; then
+              exit 1
+            fi
+            rm -rf "$RUNNER_TEMP/watt-derived-data"
+          }
+          rm -rf "$manifests"
+          resolve seed
+          cp "$RUNNER_TEMP/resolved" "$RUNNER_TEMP/resolved-seed"
+          mv "$manifests" "$RUNNER_TEMP/manifest-seed"
+          du -sh "$RUNNER_TEMP/manifest-seed"
+          for variant in warm cold cold warm; do
+            rm -rf "$manifests"
+            if [[ "$variant" == warm ]]; then
+              cp -R "$RUNNER_TEMP/manifest-seed" "$manifests"
+            fi
+            resolve "$variant"
+            diff -u "$RUNNER_TEMP/resolved-seed" "$RUNNER_TEMP/resolved"
           done
-
-      - name: Run unit tests
-        run: |
-          xcodebuild test-without-building \
-            -xctestrun "$RUNNER_TEMP/watt-derived-data/Build/Products/"*.xctestrun \
-            -destination 'platform=macOS'
