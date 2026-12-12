@@ -566,15 +566,16 @@ extension AttributedSubrope {
         var sb = SpansBuilder<AttributedRope.Attributes>(totalCount: range.count)
         sb.add(attributes, covering: range)
 
-        var dup = base.spans
+        let upperBound = base.spans.upperBound
+        let text = base.text
+        let bounds = bounds
+        let old = (consume self).base.spans.root
         var b = BTreeBuilder<Spans<AttributedRope.Attributes>>()
-        b.push(&dup.root, slicedBy: 0..<range.lowerBound)
+        b.push(old, slicedBy: 0..<range.lowerBound)
         b.push(sb.build().root)
-        b.push(&dup.root, slicedBy: range.upperBound..<dup.upperBound)
+        b.push(consume old, slicedBy: range.upperBound..<upperBound)
 
-        base.spans = b.build()
-
-        assert(base.spans.upperBound == base.text.utf8.count)
+        self = AttributedSubrope(base: AttributedRope(text: text, spans: b.build()), bounds: bounds)
     }
 
     func settingAttributes(_ attributes: AttributedRope.Attributes) -> AttributedRope {
@@ -605,15 +606,16 @@ extension AttributedSubrope {
             }
         }
 
-        var dup = base.spans
+        let upperBound = base.spans.upperBound
+        let text = base.text
+        let bounds = bounds
+        let old = (consume self).base.spans.root
         var b = BTreeBuilder<Spans<AttributedRope.Attributes>>()
-        b.push(&dup.root, slicedBy: 0..<intRange.lowerBound)
+        b.push(old, slicedBy: 0..<intRange.lowerBound)
         b.push((consume new).root)
-        b.push(&dup.root, slicedBy: intRange.upperBound..<dup.upperBound)
+        b.push(consume old, slicedBy: intRange.upperBound..<upperBound)
 
-        base.spans = b.build()
-
-        assert(base.spans.upperBound == base.text.utf8.count)
+        self = AttributedSubrope(base: AttributedRope(text: text, spans: b.build()), bounds: bounds)
     }
 
     func mergingAttributes(_ attributes: AttributedRope.Attributes, mergePolicy: AttributedRope.AttributeMergePolicy = .keepNew) -> AttributedRope {
@@ -769,36 +771,33 @@ extension AttributedRope {
 
     mutating func replaceSubrange(_ range: Range<Index>, with s: AttributedRope) {
         if range == startIndex..<endIndex && s.isEmpty {
-            text = s.text // ""
-            spans = SpansBuilder<AttributedRope.Attributes>(totalCount: 0).build()
+            self = AttributedRope(text: s.text, spans: SpansBuilder<Attributes>(totalCount: 0).build())
             return
         }
 
         if isEmpty {
             precondition(range.lowerBound == startIndex && range.upperBound == startIndex, "index out of bounds")
-            text = s.text
-            spans = s.spans
+            self = s
             return
         }
 
         let start = text.unicodeScalars.index(roundingDown: range.lowerBound)
         let end = text.unicodeScalars.index(roundingDown: range.upperBound)
         let roundedRange = start..<end
+        let replacementRange = Range(unvalidatedRange: roundedRange)
+
+        let upperBound = spans.upperBound
+        var text = text
+        let old = (consume self).spans.root
 
         text.replaceSubrange(roundedRange, with: s.text)
 
-        let replacementRange = Range(unvalidatedRange: roundedRange)
-
-        var dup = spans
-
         var b = BTreeBuilder<Spans<AttributedRope.Attributes>>()
-        b.push(&dup.root, slicedBy: 0..<replacementRange.lowerBound)
+        b.push(old, slicedBy: 0..<replacementRange.lowerBound)
         b.push(s.spans.root)
-        b.push(&dup.root, slicedBy: replacementRange.upperBound..<spans.upperBound)
+        b.push(consume old, slicedBy: replacementRange.upperBound..<upperBound)
 
-        self.spans = b.build()
-
-        assert(spans.root.count == text.root.count)
+        self = AttributedRope(text: text, spans: b.build())
     }
 
     mutating func insert(_ s: AttributedRope, at i: Index) {
@@ -1003,9 +1002,8 @@ extension AttributedRope {
         }
 
         mutating func push(_ r: AttributedSubrope) {
-            var dup = r
-            rb.push(&dup.base.text, slicedBy: r.bounds)
-            sb.push(&dup.base.spans.root, slicedBy: Range(unvalidatedRange: r.bounds))
+            rb.push(r.base.text, slicedBy: r.bounds)
+            sb.push(r.base.spans.root, slicedBy: Range(unvalidatedRange: r.bounds))
         }
 
         consuming func build() -> AttributedRope {

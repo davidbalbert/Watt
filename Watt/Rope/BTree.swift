@@ -21,11 +21,8 @@ extension BTree {
     init(_ root: BTreeNode<Summary>, slicedBy range: Range<Int>) {
         assert(range.lowerBound >= 0 && range.upperBound <= root.count)
 
-        // don't mutate root
-        var r = root
-
         var b = BTreeBuilder<Self>()
-        b.push(&r, slicedBy: range)
+        b.push(root, slicedBy: range)
         self = b.build()
     }
 }
@@ -1594,12 +1591,12 @@ struct BTreeBuilder<Tree>: ~Copyable where Tree: BTree {
         skipFixup = false
     }
 
-    // Pushes the parts of root in range, and does not change root. The pushed
-    // subtrees are shared with root. Thus the builder copies them before it edits them.
-    mutating func push(_ root: inout Node, slicedBy range: Range<Int>) {
+    // Pushes the part of root in range. Pass root with consume to let the builder
+    // edit unique subtrees in place. Shared nodes are copied before they're edited.
+    mutating func push(_ root: consuming Node, slicedBy range: Range<Int>) {
         defer { skipFixup = false }
 
-        func helper(_ n: Node, slicedBy r: Range<Int>) {
+        func helper(_ n: consuming Node, slicedBy r: Range<Int>) {
             if r.isEmpty {
                 return
             }
@@ -1614,15 +1611,17 @@ struct BTreeBuilder<Tree>: ~Copyable where Tree: BTree {
                 push(leaf: n.leaf, slicedBy: r)
                 skipFixup = true
             } else {
+                // Consume the node so a unique array can be edited in place.
+                var children = (consume n).children
+                children.reverse()
                 var offset = 0
-                for child in n.children {
-                    if r.upperBound <= offset {
-                        break
+                while offset < r.upperBound, let child = children.popLast() {
+                    let range = offset..<(offset + child.count)
+                    offset = range.upperBound
+                    let overlap = range.clamped(to: r)
+                    if !overlap.isEmpty {
+                        helper(consume child, slicedBy: overlap.offset(by: -range.lowerBound))
                     }
-
-                    let intersection = (0..<child.count).clamped(to: r.offset(by: -offset))
-                    helper(child, slicedBy: intersection)
-                    offset += child.count
                 }
             }
         }
@@ -2121,12 +2120,11 @@ struct BTreeDeltaBuilder<Tree> where Tree: BTree {
 
 extension BTree {
     func applying(delta: BTreeDelta<Self>) -> Self {
-        var r = root
         var b = BTreeBuilder<Self>()
         for el in delta.elements {
             switch el {
             case let .copy(start, end):
-                b.push(&r, slicedBy: start..<end)
+                b.push(root, slicedBy: start..<end)
             case let .insert(node):
                 b.push(node)
             }
