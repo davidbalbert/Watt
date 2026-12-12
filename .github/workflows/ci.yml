@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        sample: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+        sample: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
     steps:
       - name: Identify runner
         id: runner
@@ -20,7 +20,8 @@ jobs:
           cores=$(sysctl -n hw.logicalcpu)
           printf 'Logical CPUs: %s; image: %s\n' "$cores" "$ImageVersion"
           xcodebuild -version
-          if [[ "$cores" == 5 || "$cores:$SAMPLE" == 3:1 ]]; then
+          # Repeat the three-core control with the opposite starting order.
+          if [[ "$cores" == 5 || "$cores:$SAMPLE" == 3:2 ]]; then
             echo 'eligible=true' >> "$GITHUB_OUTPUT"
           fi
           echo "version=$(xcodebuild -version | awk 'NR==1{v=$2} NR==2{b=$3} END{print v "-" b}')" >> "$GITHUB_OUTPUT"
