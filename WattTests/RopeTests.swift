@@ -2461,7 +2461,7 @@ final class RopeTests: XCTestCase {
     }
 
     func testBTreeBuilderFixesUpWhileSlicingGraphemeCluster() {
-        var r1 = Rope("a\u{0301}")
+        let r1 = Rope("a\u{0301}")
 
         XCTAssertEqual(r1.count, 1)
         XCTAssertEqual(r1.unicodeScalars.count, 2)
@@ -2471,7 +2471,7 @@ final class RopeTests: XCTestCase {
         XCTAssertEqual(r1.first, "a\u{0301}")
 
         var b = BTreeBuilder<Rope>()
-        b.push(&r1.root, slicedBy: 1..<3)
+        b.push(r1.root, slicedBy: 1..<3)
         let r = b.build()
 
         XCTAssertEqual(r.count, 1)
@@ -2500,7 +2500,7 @@ final class RopeTests: XCTestCase {
         XCTAssertEqual(r1.root.children[1].count, 1001)
 
         var b = BTreeBuilder<Rope>()
-        b.push(&r1.root, slicedBy: 1000..<2001)
+        b.push(r1.root, slicedBy: 1000..<2001)
         let r = b.build()
 
         XCTAssertEqual(r.count, 1000)
@@ -2542,4 +2542,25 @@ final class RopeTests: XCTestCase {
         XCTAssertEqual(before.count, after.count)
         XCTAssert(zip(before, after).allSatisfy { $0.0 == $1.0 && $0.1 == $1.1 })
     }
+
+    #if DEBUG
+    func totalCopyCount(_ n: BTreeNode<RopeSummary>) -> Int {
+        n.isLeaf ? n.copyCount : n.copyCount + n.children.reduce(0) { $0 + totalCopyCount($1) }
+    }
+
+    // When no other rope shares a rope, an edit reuses its nodes in place and copies
+    // only the few nodes near the edit.
+    func testTypingIntoAnUnsharedRopeCopiesFewNodes() {
+        let text = String(repeating: "a", count: 400_000)
+        for offset in -1...1 {
+            var r = Rope(text)
+            XCTAssertGreaterThan(r.root.height, 1)
+            let limit = 2 * (r.root.height + 1)
+            let i = r.index(at: r.root.children[0].count + offset)
+
+            r.insert("x", at: i)
+            XCTAssertLessThanOrEqual(totalCopyCount(r.root), limit, "Offset from boundary: \(offset)")
+        }
+    }
+    #endif
 }
