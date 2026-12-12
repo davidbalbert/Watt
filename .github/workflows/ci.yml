@@ -4,9 +4,6 @@ on:
   push:
     branches: [ci-cache-benchmark]
 
-env:
-  PHASE: probe
-
 jobs:
   cross-core-cache:
     runs-on: macos-latest
@@ -23,14 +20,9 @@ jobs:
           cores=$(sysctl -n hw.logicalcpu)
           printf 'Logical CPUs: %s; image: %s\n' "$cores" "$ImageVersion"
           xcodebuild -version
-          fallback=false
-          if [[ "$PHASE:$cores" == probe:3 ]] && (( SAMPLE <= 2 )); then
-            fallback=true
-          fi
-          if [[ "$PHASE:$cores" == seed:3 || "$PHASE:$cores" == probe:5 || "$fallback" == true ]]; then
+          if [[ "$cores" == 5 || "$cores:$SAMPLE" == 3:1 ]]; then
             echo 'eligible=true' >> "$GITHUB_OUTPUT"
           fi
-          echo "fallback=$fallback" >> "$GITHUB_OUTPUT"
           echo "version=$(xcodebuild -version | awk 'NR==1{v=$2} NR==2{b=$3} END{print v "-" b}')" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v7
         if: steps.runner.outputs.eligible == 'true'
@@ -42,7 +34,7 @@ jobs:
           path: ${{ runner.temp }}/packages
           key: packages-${{ hashFiles('Watt.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
       - name: Restore both compilation caches
-        if: env.PHASE == 'probe' && steps.runner.outputs.eligible == 'true'
+        if: steps.runner.outputs.eligible == 'true'
         uses: actions/cache/restore@v6
         with:
           path: ${{ runner.temp }}/cross-core-cas
@@ -53,46 +45,44 @@ jobs:
         shell: bash
         env:
           SAMPLE: ${{ matrix.sample }}
-          FALLBACK: ${{ steps.runner.outputs.fallback }}
         run: |
           dd="$RUNNER_TEMP/watt-derived-data"
           packages="$RUNNER_TEMP/packages"
+          snapshot="$RUNNER_TEMP/cross-core-cas"
+          cas="$RUNNER_TEMP/active-cas"
           mkdir -p "$RUNNER_TEMP/watt-tmp"
           clean_env=(env -i "HOME=$HOME" "USER=$USER" "LOGNAME=$LOGNAME"
             PATH=/usr/bin:/bin:/usr/sbin:/sbin "TMPDIR=$RUNNER_TEMP/watt-tmp/"
             "DEVELOPER_DIR=$(xcode-select --print-path)" CI=true)
-          if [[ "$FALLBACK" == true ]]; then
-            echo 'Fallback probe: force one Swift driver job on a three-core VM'
-            clean_env+=(SWIFTC_MAXIMUM_DETERMINISM=1)
-          fi
           project=(-project Watt.xcodeproj -scheme UnitTests -clonedSourcePackagesDirPath "$packages")
           "${clean_env[@]}" xcodebuild -resolvePackageDependencies "${project[@]}" \
             -derivedDataPath "$RUNNER_TEMP/resolution-dd"
-          order=(default fixed)
-          if [[ "$PHASE" == probe ]] && (( SAMPLE % 2 == 0 )); then
-            order=(fixed default)
+          order=(warmup default fixed fixed default)
+          if (( SAMPLE % 2 == 0 )); then
+            order=(warmup fixed default default fixed)
           fi
+          trial=0
           for variant in "${order[@]}"; do
             flags=()
-            if [[ "$variant" == fixed ]]; then
+            seed="$variant"
+            if [[ "$variant" == warmup ]]; then
+              seed=fixed
+            fi
+            if [[ "$seed" == fixed ]]; then
               flags=('OTHER_SWIFT_FLAGS=$(inherited) -driver-batch-count 5')
             fi
-            rm -rf "$dd"
-            log="$RUNNER_TEMP/$variant.log"
+            rm -rf "$dd" "$cas"
+            cp -pR "$snapshot/$seed" "$cas"
+            log="$RUNNER_TEMP/trial-$trial.log"
             start=$SECONDS
             "${clean_env[@]}" xcodebuild build-for-testing "${project[@]}" \
               -destination 'platform=macOS' -derivedDataPath "$dd" -showBuildTimingSummary \
               CODE_SIGNING_ALLOWED=NO CODE_SIGN_IDENTITY=- COMPILER_INDEX_STORE_ENABLE=NO \
               COMPILATION_CACHE_ENABLE_CACHING=YES \
-              "COMPILATION_CACHE_CAS_PATH=$RUNNER_TEMP/cross-core-cas/$variant" \
+              "COMPILATION_CACHE_CAS_PATH=$cas" \
               "${flags[@]}" | tee "$log"
-            printf 'RESULT %s: %ss; %s hits; %s misses\n' "$variant" "$((SECONDS - start))" \
+            printf 'RESULT %s %s: %ss; %s hits; %s misses\n' "$trial" "$variant" "$((SECONDS - start))" \
               "$(grep -Ec '^Cache hit[[:space:]]*$' "$log" || true)" \
               "$(grep -Ec '^Cache miss[[:space:]]*$' "$log" || true)"
+            trial=$((trial + 1))
           done
-      - name: Save both three-core compilation caches
-        if: env.PHASE == 'seed' && steps.runner.outputs.eligible == 'true'
-        uses: actions/cache/save@v6
-        with:
-          path: ${{ runner.temp }}/cross-core-cas
-          key: cross-core-v1-${{ steps.runner.outputs.version }}
