@@ -196,7 +196,7 @@ class ScrollManager {
         }
     }
 
-    deinit {
+    isolated deinit {
         if let observer {
             CFRunLoopRemoveObserver(CFRunLoopGetMain(), observer, .commonModes)
         }

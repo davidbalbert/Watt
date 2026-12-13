@@ -16,11 +16,8 @@ fileprivate struct Cancel: @unchecked Sendable {
 }
 
 extension NSFileCoordinator {
-    // TODO: replace with isolated(caller) or similar when this proposal gets implemented: https://forums.swift.org/t/pitch-inheriting-the-callers-actor-isolation/68391
-
     // While I haven't observed any deadlocks like I did with NSFilePromiseReceiver.receivePromisedFiles(atDestination:options:operationQueue:), I think this is still unsafe to use without inheriting our parent's actor isolation – NSFileCoordinator is not sendable
-    @_unsafeInheritExecutor
-    func coordinate<T>(with intents: [NSFileAccessIntent], queue: OperationQueue, byAccessor accessor: @escaping @Sendable () throws -> T) async throws -> T {
+    func coordinate<T>(with intents: [NSFileAccessIntent], queue: OperationQueue, isolation: isolated (any Actor)? = #isolation, byAccessor accessor: @escaping @Sendable () throws -> T) async throws -> T {
         // NSFileCoordinator.cancel() is thread-safe, so we wrap it in an unchecked Sendable struct.
         let cancel = Cancel(coordinator: self)
 

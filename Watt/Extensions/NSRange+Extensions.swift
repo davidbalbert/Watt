@@ -8,5 +8,5 @@
 import Foundation
 
 extension NSRange {
-    static var notFound = NSRange(location: NSNotFound, length: 0)
+    static let notFound = NSRange(location: NSNotFound, length: 0)
 }

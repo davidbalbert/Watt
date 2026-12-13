@@ -8,8 +8,17 @@
 import Cocoa
 
 struct FileID {
-    let id: NSCopying & NSSecureCoding & NSObjectProtocol
+    private let id: NSCopying & NSSecureCoding & NSObjectProtocol
+
+    fileprivate init(id: NSCopying & NSSecureCoding & NSObjectProtocol) {
+        self.id = id
+    }
 }
+
+// The fileprivate initializer is only called with an immutable file resource identifier
+// (URLResourceKey.fileResourceIdentifierKey). The underlying object is private and is
+// only used for equality and hashing, so FileID can safely be shared across threads.
+extension FileID: @unchecked Sendable {}
 
 extension FileID: Hashable {
     static func == (lhs: FileID, rhs: FileID) -> Bool {
