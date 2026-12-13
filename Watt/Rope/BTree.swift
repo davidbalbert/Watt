@@ -1259,26 +1259,11 @@ extension BTreeNode where Summary: BTreeDefaultMetric {
     }
 }
 
-protocol BTreeIndex: Comparable {
-    associatedtype Summary: BTreeSummary
-
-    var baseIndex: BTreeNode<Summary>.Index { get }
-}
-
-extension BTreeNode.Index: BTreeIndex {
-    var baseIndex: BTreeNode<Summary>.Index {
-        self
-    }
-}
-
 protocol BTreeSlice {
     associatedtype Summary: BTreeSummary
     associatedtype Element
-    associatedtype Index: BTreeIndex where Index.Summary == Summary
 
     var root: BTreeNode<Summary> { get }
-    var startIndex: Index { get }
-    var endIndex: Index { get }
     subscript(unvalidatedIndex index: BTreeNode<Summary>.Index) -> Element { get }
 }
 
@@ -1291,29 +1276,26 @@ extension BTreeNode where Summary: BTreeDefaultMetric {
         let slice: Slice
         let metric: Metric
         let edge: BTreeMetricEdge
-        let bounds: Range<Index>
-        var index: Index
+        private let endPosition: Int
+        private var index: Index
 
-        init(slice: Slice, metric: Metric, edge: BTreeMetricEdge) {
-            assert(slice.startIndex.baseIndex.position <= slice.endIndex.baseIndex.position)
-            
-            slice.startIndex.baseIndex.assertValid(for: slice.root)
-            slice.endIndex.baseIndex.assertValid(for: slice.root)
-
-            let bounds = Range(uncheckedBounds: (slice.startIndex.baseIndex, slice.endIndex.baseIndex))
+        init(slice: Slice, start: Index, end: Index, metric: Metric, edge: BTreeMetricEdge) {
+            assert(start.position <= end.position)
+            start.assertValid(for: slice.root)
+            end.assertValid(for: slice.root)
 
             self.slice = slice
             self.metric = metric
             self.edge = edge
-            self.bounds = bounds
-            self.index = bounds.lowerBound
+            self.endPosition = end.position
+            self.index = start
         }
 
         mutating func next() -> Element? {
-            index.assertValid(for: slice.root)
-            if !index.isValid || index.position >= bounds.upperBound.position {
+            if !index.isValid || index.position >= endPosition {
                 return nil
             }
+            index.assertValid(for: slice.root)
             let element = slice[unvalidatedIndex: index]
             index.next(using: metric, edge: edge)
             return element

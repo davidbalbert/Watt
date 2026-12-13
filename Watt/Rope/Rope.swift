@@ -888,9 +888,9 @@ extension Rope {
 // BTreeNode.Index has weak and unowned references to Cow.Box instances, which
 // are not Sendable.
 //
-// Sendable justification: Cached-node reads validate against a borrowed Rope
-// that owns those nodes, so CoW prevents mutations through other Rope values
-// from racing with those reads.
+// Sendable justification: Reads through caller-supplied indices validate against
+// a borrowed Rope that owns the cached nodes. CoW prevents mutations through
+// other Rope values from racing with those reads.
 extension Rope.Index: @unchecked Sendable {}
 
 extension Rope.Index: Comparable {
@@ -905,8 +905,8 @@ extension Rope.Index: Comparable {
 
 
 fileprivate extension Rope.Index {
-    func readUTF8(in rope: borrowing Rope) -> UTF8.CodeUnit? {
-        validate(for: rope)
+    func readUTF8(in rope: borrowing Rope, validating: Bool = true) -> UTF8.CodeUnit? {
+        if validating { validate(for: rope) }
         guard let (chunk, offset) = i.read() else {
             return nil
         }
@@ -919,8 +919,8 @@ fileprivate extension Rope.Index {
         return chunk.string.utf8[chunk.string.utf8Index(at: offset)]
     }
 
-    func readScalar(in rope: borrowing Rope) -> Unicode.Scalar? {
-        validate(for: rope)
+    func readScalar(in rope: borrowing Rope, validating: Bool = true) -> Unicode.Scalar? {
+        if validating { validate(for: rope) }
         guard let (chunk, offset) = i.read() else {
             return nil
         }
@@ -936,8 +936,8 @@ fileprivate extension Rope.Index {
         return chunk.string.unicodeScalars[i]
     }
 
-    func readChar(in rope: borrowing Rope) -> Character? {
-        validate(for: rope)
+    func readChar(in rope: borrowing Rope, validating: Bool = true) -> Character? {
+        if validating { validate(for: rope) }
         guard var (chunk, offset) = i.read() else {
             return nil
         }
@@ -1062,6 +1062,10 @@ extension Rope: RopeView {
 
     func readElement(at i: Index) -> Character {
         i.readChar(in: self)!
+    }
+
+    subscript(unvalidatedIndex index: BTreeNode<RopeSummary>.Index) -> Character {
+        Index(index, alignment: .character).readChar(in: self, validating: false)!
     }
 }
 
@@ -1221,7 +1225,7 @@ protocol RopeMetric: BTreeMetric<RopeSummary> {
 // Consider making it fileprivate and making each view conform to
 // BidirectionalCollection directly, forwarding to a private struct implementing
 // RopeView. It's possible we could use a macro to generate the forwarding methods.
-protocol RopeView: BidirectionalCollection where Index == Rope.Index, SubSequence: RopeView {
+protocol RopeView: BidirectionalCollection, BTreeSlice where Index == Rope.Index, SubSequence: RopeView, Summary == RopeSummary {
     associatedtype Element
     associatedtype Metric: RopeMetric where Metric.Unit == Int
     associatedtype SliceMetric: RopeMetric where Metric.Unit == Int
@@ -1249,6 +1253,10 @@ protocol RopeView: BidirectionalCollection where Index == Rope.Index, SubSequenc
 extension RopeView {
     var root: BTreeNode<RopeSummary> {
         base.root
+    }
+
+    func makeIterator() -> BTreeNode<RopeSummary>.Iterator<Self, Metric> {
+        .init(slice: self, start: startIndex.i, end: endIndex.i, metric: metric, edge: edge)
     }
 }
 
@@ -1380,6 +1388,10 @@ extension Rope {
             i.readUTF8(in: base)!
         }
 
+        subscript(unvalidatedIndex index: BTreeNode<RopeSummary>.Index) -> UTF8.CodeUnit {
+            Index(index, alignment: .byte).readUTF8(in: base, validating: false)!
+        }
+
         // faster than using root.index(at:in:using:edge:)
         func index(at offset: Int) -> Index {
             Index(root.index(at: offset), alignment: .byte)
@@ -1473,6 +1485,10 @@ extension Rope {
 
         func readElement(at i: Index) -> UnicodeScalar {
             i.readScalar(in: base)!
+        }
+
+        subscript(unvalidatedIndex index: BTreeNode<RopeSummary>.Index) -> UnicodeScalar {
+            Index(index, alignment: .unicodeScalar).readScalar(in: base, validating: false)!
         }
     }
 }
@@ -1652,6 +1668,10 @@ struct Subrope: RopeView {
 
     func readElement(at i: Index) -> Character {
         i.readChar(in: base)!
+    }
+
+    subscript(unvalidatedIndex index: BTreeNode<RopeSummary>.Index) -> Character {
+        Index(index, alignment: .character).readChar(in: base, validating: false)!
     }
 }
 
