@@ -884,10 +884,11 @@ extension Rope {
     }
 }
 
-// Comparisons use byte offsets without accessing cached nodes.
-// Cached reads validate against a Rope that owns the nodes being read, so
-// mutations through other Rope values must copy shared nodes before writing.
-// Swift cannot verify this CoW protection for the non-owning node references.
+// Swift can't prove that Rope.Index is Sendable because its underlying
+// BTreeNode.Index has weak and unowned references to Cow.Box instances, which
+// are not Sendable. Cached-node reads validate against a borrowed Rope that
+// owns those nodes, so CoW prevents mutations through other Rope values from
+// racing with those reads.
 extension Rope.Index: @unchecked Sendable {}
 
 extension Rope.Index: Comparable {
