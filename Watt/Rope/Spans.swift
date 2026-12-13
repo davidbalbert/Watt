@@ -616,7 +616,7 @@ extension SpansSlice: BidirectionalCollection {
     }
 
     func makeIterator() -> BTreeNode<SpansSummary<T>>.Iterator<SpansSlice<T>, Spans<T>.SpansMetric> {
-        BTreeNode<SpansSummary<T>>.Iterator(slice: self, metric: Spans.SpansMetric(), edge: .leading)
+        .init(slice: self, start: startIndex, end: endIndex, metric: Spans.SpansMetric(), edge: .leading)
     }
 
     subscript(position: Index) -> Span<T> {
