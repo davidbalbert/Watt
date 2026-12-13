@@ -2340,8 +2340,8 @@ final class RopeTests: XCTestCase {
 
         XCTAssertEqual("\n", r.root.children[0].leaf.string.last)
 
-        let i = r.root.index(at: 1500, in: r.startIndex.i..<r.endIndex.i, using: .characters, edge: .leading)
-        let j = r.root.index(roundingDown: i, in: r.startIndex.i..<r.endIndex.i, using: .newlines, edge: .trailing)
+        let i = r.root.index(at: 1500, in: r.root.startIndex..<r.root.endIndex, using: .characters, edge: .leading)
+        let j = r.root.index(roundingDown: i, in: r.root.startIndex..<r.root.endIndex, using: .newlines, edge: .trailing)
 
         XCTAssertEqual(1000, j.position)
     }
@@ -2541,6 +2541,48 @@ final class RopeTests: XCTestCase {
         let after = nodeStates(snapshot.root)
         XCTAssertEqual(before.count, after.count)
         XCTAssert(zip(before, after).allSatisfy { $0.0 == $1.0 && $0.1 == $1.1 })
+    }
+
+    func testSendableIndicesCompareWithoutTheirRope() async {
+        let indices: [Rope.Index] = {
+            let rope = Rope("aé🇺🇸")
+            return [rope.startIndex, rope.index(at: 1), rope.endIndex]
+        }()
+
+        let result = await Task.detached {
+            (indices.map(\.position), indices[0] == indices[0], indices[0] < indices[1], indices[2] < indices[1])
+        }.value
+
+        XCTAssertEqual(result.0, [0, 1, 11])
+        XCTAssertTrue(result.1)
+        XCTAssertTrue(result.2)
+        XCTAssertFalse(result.3)
+    }
+
+    func testSendableIndicesReadTheirSnapshotWhileAnotherCopyChanges() async {
+        let original = String(repeating: "a", count: 1000) + String(repeating: "\u{301}", count: 1500) + "🇺🇸\nZ"
+        var rope = Rope(original)
+        let snapshot = rope
+        let index = snapshot.index(at: 999)
+        let scalarIndex = snapshot.unicodeScalars.index(at: 1001)
+        let byteIndex = snapshot.utf8.index(at: 1001)
+
+        let reader = Task.detached {
+            (0..<32).map { _ in
+                (snapshot[index], snapshot.unicodeScalars[scalarIndex], snapshot.utf8[byteIndex],
+                 String(snapshot[index..<snapshot.index(after: index)]))
+            }
+        }
+        for _ in 0..<32 {
+            rope.remove(at: rope.startIndex)
+            rope.append("x")
+        }
+
+        let expected = Array(original)[999]
+        let result = await reader.value
+        XCTAssertTrue(result.allSatisfy { $0.0 == expected && $0.1 == "\u{301}" && $0.2 == 0x81 && $0.3 == String(expected) })
+        XCTAssertEqual(String(snapshot), original)
+        XCTAssertNotEqual(String(rope), original)
     }
 
     #if DEBUG
