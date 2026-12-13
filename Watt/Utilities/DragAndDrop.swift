@@ -69,6 +69,7 @@ extension Handler {
         Swift.type(of: draggingItem.item) == type
     }
 
+    @MainActor
     static func invocations(
         options enumOpts: NSDraggingItemEnumerationOptions = [],
         for view: NSView, draggingItemProvider: DraggingItemProvider,
@@ -96,12 +97,14 @@ extension Handler {
     }
 }
 
+@MainActor
 fileprivate protocol DraggingItemProvider {
     func enumerateDraggingItems(options enumOpts: NSDraggingItemEnumerationOptions, for view: NSView?, classes classArray: [AnyClass], searchOptions: [NSPasteboard.ReadingOptionKey : Any], using block: @escaping (NSDraggingItem, Int, UnsafeMutablePointer<ObjCBool>) -> Void)
 }
 
 extension NSDraggingSession: DraggingItemProvider {}
 
+@MainActor
 fileprivate struct DraggingInfoItemProvider: DraggingItemProvider {
     let draggingInfo: NSDraggingInfo
 
@@ -211,6 +214,7 @@ extension DragSource {
     }
 }
 
+@MainActor
 struct DragManager {
     weak var view: NSView?
 
@@ -434,6 +438,7 @@ extension DragDestination {
     }
 }
 
+@MainActor
 struct DropManager<DropInfo> {
     weak var view: NSView?
 
