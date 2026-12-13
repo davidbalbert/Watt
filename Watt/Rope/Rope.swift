@@ -31,18 +31,7 @@ struct Rope: BTree {
     }
 }
 
-// The compiler checks that root, and everything in a Rope's nodes, is Sendable.
-// It can't check bounds: Rope.Index refers to root's nodes through weak and
-// unowned references, so indices aren't Sendable. But a rope's bounds only refer
-// to its own root, which it retains. When two ropes share nodes, neither can edit
-// them in place, so it's safe to read bounds on another thread.
-extension Rope: @unchecked Sendable {}
-
-// Rope's @unchecked conformance doesn't check root. This does.
-private func checkRootIsSendable() {
-    func isSendable<T: Sendable>(_: T.Type) {}
-    isSendable(BTreeNode<RopeSummary>.self)
-}
+extension Rope: Sendable {}
 
 struct RopeSummary: BTreeSummary, Sendable {
     var utf16: Int
@@ -868,7 +857,7 @@ extension Rope {
             case line
         }
 
-        var i: BTreeNode<RopeSummary>.Index
+        fileprivate var i: BTreeNode<RopeSummary>.Index
         var alignment: Alignment
 
         init(_ i: BTreeNode<RopeSummary>.Index, alignment: Alignment) {
@@ -889,33 +878,32 @@ extension Rope {
             i.validate(for: rope.root)
         }
 
-        func validate(_ other: Index) {
-            i.validate(other.i)
-        }
-
         func assertValid(for rope: Rope) {
             i.assertValid(for: rope.root)
         }
-
-        func assertValid(_ other: Index) {
-            i.assertValid(other.i)
-        }
     }
 }
+
+// Comparisons read only byte offsets. Cached nodes are read only with a live Rope
+// that validates the index and keeps the nodes alive. Other Rope copies use CoW
+// before writing shared nodes. Swift cannot check these non-owning references.
+extension Rope.Index: @unchecked Sendable {}
 
 extension Rope.Index: Comparable {
     static func == (lhs: Rope.Index, rhs: Rope.Index) -> Bool {
-        lhs.i == rhs.i
+        lhs.position == rhs.position
     }
 
     static func < (lhs: Rope.Index, rhs: Rope.Index) -> Bool {
-        lhs.i < rhs.i
+        lhs.position < rhs.position
     }
 }
 
 
-extension Rope.Index {
-    func readUTF8() -> UTF8.CodeUnit? {
+fileprivate extension Rope.Index {
+    func readUTF8(in rope: borrowing Rope) -> UTF8.CodeUnit? {
+        defer { withExtendedLifetime(rope) {} }
+        validate(for: rope)
         guard let (chunk, offset) = i.read() else {
             return nil
         }
@@ -928,7 +916,9 @@ extension Rope.Index {
         return chunk.string.utf8[chunk.string.utf8Index(at: offset)]
     }
 
-    func readScalar() -> Unicode.Scalar? {
+    func readScalar(in rope: borrowing Rope) -> Unicode.Scalar? {
+        defer { withExtendedLifetime(rope) {} }
+        validate(for: rope)
         guard let (chunk, offset) = i.read() else {
             return nil
         }
@@ -944,7 +934,9 @@ extension Rope.Index {
         return chunk.string.unicodeScalars[i]
     }
 
-    func readChar() -> Character? {
+    func readChar(in rope: borrowing Rope) -> Character? {
+        defer { withExtendedLifetime(rope) {} }
+        validate(for: rope)
         guard var (chunk, offset) = i.read() else {
             return nil
         }
@@ -966,7 +958,7 @@ extension Rope.Index {
 
         var end = self
         if end.i.next(using: .characters, edge: .leading) == nil {
-            end = Rope(i.root).endIndex
+            end = rope.endIndex
         }
 
         var s = ""
@@ -999,6 +991,14 @@ extension Rope.Index {
 extension Rope.Index: CustomDebugStringConvertible {
     var debugDescription: String {
         "\(position)[utf8]"
+    }
+}
+
+extension Rope {
+    func readChunk(at index: Index) -> (Chunk, Int)? {
+        defer { withExtendedLifetime(self) {} }
+        index.validate(for: self)
+        return index.i.read()
     }
 }
 
@@ -1061,7 +1061,7 @@ extension Rope: RopeView {
     }
 
     func readElement(at i: Index) -> Character {
-        i.readChar()!
+        i.readChar(in: self)!
     }
 }
 
@@ -1172,7 +1172,7 @@ extension Rope {
                 }
             }
 
-            let (chunk, offset) = upperBound.i.read()!
+            let (chunk, offset) = rope.readChunk(at: upperBound)!
             let i = chunk.string.utf8Index(at: offset)
 
             if i <= chunk.firstBreak {
@@ -1278,6 +1278,8 @@ extension RopeView {
     }
 
     subscript(r: Range<Index>) -> SubSequence {
+        r.lowerBound.validate(for: base)
+        r.upperBound.validate(for: base)
         // We always set the alignment of start and end to .line because startIndex and endIndex are aligned to
         // everything, and .line is the highest known alignment. We don't delegate to index(roundingDown:) because
         // we need to round using sliceMetric, not metric.
@@ -1330,6 +1332,7 @@ extension RopeView {
 
     func index(roundingDown i: consuming Index) -> Index {
         if i.alignment >= metric.alignment {
+            i.validate(for: base)
             return i
         }
         return Index(root.index(roundingDown: i.i, in: btreeBounds, using: metric, edge: edge), alignment: metric.alignment)
@@ -1374,7 +1377,7 @@ extension Rope {
         }
 
         func readElement(at i: Index) -> UTF8.CodeUnit {
-            i.readUTF8()!
+            i.readUTF8(in: base)!
         }
 
         // faster than using root.index(at:in:using:edge:)
@@ -1469,7 +1472,7 @@ extension Rope {
         }
 
         func readElement(at i: Index) -> UnicodeScalar {
-            i.readScalar()!
+            i.readScalar(in: base)!
         }
     }
 }
@@ -1554,6 +1557,7 @@ extension Rope.LineView {
     }
 
     subscript(position: Index) -> Subrope {
+        position.validate(for: base)
         if position.position == endIndex.position && isBoundary(endIndex) {
             // isBoundary will validate endIndex
             return Subrope(base: base, bounds: Range(uncheckedBounds: (endIndex, endIndex)))
@@ -1565,6 +1569,8 @@ extension Rope.LineView {
     }
 
     subscript(r: Range<Index>) -> Self {
+        r.lowerBound.validate(for: base)
+        r.upperBound.validate(for: base)
         let start = r.lowerBound.alignment < .line ? index(roundingDown: r.lowerBound) : r.lowerBound
         let end = r.upperBound.alignment < .line ? index(roundingDown: r.upperBound) : r.upperBound
         return Self(base: base, bounds: start..<end)
@@ -1602,6 +1608,7 @@ extension Rope.LineView {
 
     func index(roundingDown i: consuming Index) -> Index {
         if i.alignment >= .line {
+            i.validate(for: base)
             return i
         }
         return Index(root.index(roundingDown: i.i, in: btreeBounds, using: .newlines, edge: .trailing), alignment: .line)
@@ -1644,7 +1651,7 @@ struct Subrope: RopeView {
     }
 
     func readElement(at i: Index) -> Character {
-        i.readChar()!
+        i.readChar(in: base)!
     }
 }
 
@@ -1755,6 +1762,9 @@ extension String {
     }
 
     init(_ subrope: Subrope) {
+        defer { withExtendedLifetime(subrope) {} }
+        subrope.startIndex.validate(for: subrope.base)
+        subrope.endIndex.validate(for: subrope.base)
         if subrope.bounds.lowerBound.position == 0 && subrope.bounds.upperBound.position == subrope.base.utf8.count {
             self.init(subrope.base)
             return
