@@ -884,9 +884,10 @@ extension Rope {
     }
 }
 
-// Comparisons read only byte offsets. Cached nodes are read only with a live Rope
-// that validates the index and keeps the nodes alive. Other Rope copies use CoW
-// before writing shared nodes. Swift cannot check these non-owning references.
+// Comparisons use byte offsets without accessing cached nodes.
+// Cached reads validate against a Rope that owns the nodes being read, so
+// mutations through other Rope values must copy shared nodes before writing.
+// Swift cannot verify this CoW protection for the non-owning node references.
 extension Rope.Index: @unchecked Sendable {}
 
 extension Rope.Index: Comparable {
@@ -902,7 +903,6 @@ extension Rope.Index: Comparable {
 
 fileprivate extension Rope.Index {
     func readUTF8(in rope: borrowing Rope) -> UTF8.CodeUnit? {
-        defer { withExtendedLifetime(rope) {} }
         validate(for: rope)
         guard let (chunk, offset) = i.read() else {
             return nil
@@ -917,7 +917,6 @@ fileprivate extension Rope.Index {
     }
 
     func readScalar(in rope: borrowing Rope) -> Unicode.Scalar? {
-        defer { withExtendedLifetime(rope) {} }
         validate(for: rope)
         guard let (chunk, offset) = i.read() else {
             return nil
@@ -935,7 +934,6 @@ fileprivate extension Rope.Index {
     }
 
     func readChar(in rope: borrowing Rope) -> Character? {
-        defer { withExtendedLifetime(rope) {} }
         validate(for: rope)
         guard var (chunk, offset) = i.read() else {
             return nil
@@ -996,7 +994,6 @@ extension Rope.Index: CustomDebugStringConvertible {
 
 extension Rope {
     func readChunk(at index: Index) -> (Chunk, Int)? {
-        defer { withExtendedLifetime(self) {} }
         index.validate(for: self)
         return index.i.read()
     }
@@ -1761,11 +1758,10 @@ extension String {
         }
     }
 
-    init(_ subrope: Subrope) {
-        defer { withExtendedLifetime(subrope) {} }
+    init(_ subrope: borrowing Subrope) {
         subrope.startIndex.validate(for: subrope.base)
         subrope.endIndex.validate(for: subrope.base)
-        if subrope.bounds.lowerBound.position == 0 && subrope.bounds.upperBound.position == subrope.base.utf8.count {
+        if subrope.bounds == subrope.base.bounds {
             self.init(subrope.base)
             return
         }
