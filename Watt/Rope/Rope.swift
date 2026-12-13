@@ -886,9 +886,11 @@ extension Rope {
 
 // Swift can't prove that Rope.Index is Sendable because its underlying
 // BTreeNode.Index has weak and unowned references to Cow.Box instances, which
-// are not Sendable. Cached-node reads validate against a borrowed Rope that
-// owns those nodes, so CoW prevents mutations through other Rope values from
-// racing with those reads.
+// are not Sendable.
+//
+// Sendable justification: Cached-node reads validate against a borrowed Rope
+// that owns those nodes, so CoW prevents mutations through other Rope values
+// from racing with those reads.
 extension Rope.Index: @unchecked Sendable {}
 
 extension Rope.Index: Comparable {
