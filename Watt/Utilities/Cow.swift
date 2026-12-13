@@ -7,6 +7,10 @@
 struct Cow<Value> {
     // Other code can hold a Box to identify or read a value. Only Cow can write to it.
     final class Box {
+        // Identifies this allocation without keeping its value alive. Unlike an
+        // ObjectIdentifier alone, a retained identity cannot suffer address reuse.
+        final class Identity: Sendable {}
+        let identity = Identity()
         fileprivate(set) var value: Value
 
         fileprivate init(_ value: Value) {

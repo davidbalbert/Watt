@@ -9,6 +9,51 @@ import XCTest
 @testable import Watt
 
 final class RopeTests: XCTestCase {
+    func testIteratorsPreserveTheirSnapshotAndSliceBounds() {
+        // Both the accent and a multi-leaf joined emoji cross chunk boundaries.
+        let emoji = "👨" + String(repeating: "\u{200D}👩", count: 350)
+        let text = String(repeating: "a", count: 1023) + "e\u{301}" + emoji + "\n" + String(repeating: "bcé\n", count: 700)
+        var rope = Rope(text)
+        let slice = rope[rope.index(at: 1001)..<rope.index(rope.endIndex, offsetBy: -11)]
+        let expected = String(text.dropFirst(1001).dropLast(11))
+        var iterator = slice.makeIterator()
+        XCTAssertEqual(iterator.next(), expected.first)
+        let copy = iterator
+
+        rope.replaceSubrange(rope.startIndex..<rope.endIndex, with: "changed")
+
+        XCTAssertEqual(Array(IteratorSequence(iterator)), Array(expected.dropFirst()))
+        XCTAssertEqual(Array(IteratorSequence(copy)), Array(expected.dropFirst()))
+        XCTAssertEqual(Array(slice.utf8), Array(expected.utf8))
+        XCTAssertEqual(Array(slice.unicodeScalars), Array(expected.unicodeScalars))
+        XCTAssertEqual(Array(slice[slice.endIndex..<slice.endIndex]), [])
+        XCTAssertEqual(String(rope), "changed")
+    }
+
+    func testIndicesRejectOtherRootsAndEdits() {
+        var rope = Rope("abc")
+        let index = rope.startIndex
+        let other = Rope("abc")
+        assertCrashes(other[index])
+        rope.append("def")
+        assertCrashes(rope[index])
+    }
+
+    func testBorrowedCursorReadsAcrossLeaves() {
+        let emoji = "👨" + String(repeating: "\u{200D}👩", count: 350)
+        let text = String(repeating: "a", count: 1023) + "e\u{301}" + emoji + String(repeating: "é", count: 1000)
+        let rope = Rope(text)
+        var cursor = Rope.Cursor(at: rope.startIndex, in: rope.root)
+        var actual = ""
+        while let character = cursor.readChar() {
+            actual.append(character)
+            if cursor.next(using: Rope.CharacterMetric(), edge: .leading) == nil { break }
+        }
+        XCTAssertEqual(actual, text)
+        let position = cursor.position
+        XCTAssertEqual(position, text.utf8.count)
+    }
+
     // MARK: - Editing
 
     func testAppendCharacter() {
@@ -2340,8 +2385,8 @@ final class RopeTests: XCTestCase {
 
         XCTAssertEqual("\n", r.root.children[0].leaf.string.last)
 
-        let i = r.root.index(at: 1500, in: r.startIndex.i..<r.endIndex.i, using: .characters, edge: .leading)
-        let j = r.root.index(roundingDown: i, in: r.startIndex.i..<r.endIndex.i, using: .newlines, edge: .trailing)
+        let i = r.root.index(at: 1500, in: r.root.startIndex..<r.root.endIndex, using: .characters, edge: .leading)
+        let j = r.root.index(roundingDown: i, in: r.root.startIndex..<r.root.endIndex, using: .newlines, edge: .trailing)
 
         XCTAssertEqual(1000, j.position)
     }

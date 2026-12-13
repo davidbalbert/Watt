@@ -9,3 +9,6 @@
 // https://help.apple.com/xcode/#/dev745c5c974
 
 #include? "./Developer.xcconfig"
+
+// The read-only Rope cursor borrows its root using Swift lifetime dependencies.
+OTHER_SWIFT_FLAGS = $(inherited) -enable-experimental-feature Lifetimes

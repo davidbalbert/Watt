@@ -467,6 +467,56 @@ extension BTreeNode where Summary: BTreeDefaultMetric {
 // MARK: - Indexing
 
 extension BTreeNode {
+    // A collection position contains no node references or traversal cache.
+    // Holding one does not keep the tree alive or interfere with CoW uniqueness.
+    struct Position: Sendable, Comparable {
+        let identity: ContentsRef.Identity
+        let mutationCount: Int
+        let position: Int
+
+        init(offsetBy position: Int, in root: BTreeNode) {
+            precondition(position >= 0 && position <= root.count, "Index out of bounds")
+            self.identity = root.contentsRef.identity
+            self.mutationCount = root.mutationCount
+            self.position = position
+        }
+
+        init(_ cursor: Index) {
+            self.init(offsetBy: cursor.position, in: cursor.root)
+        }
+
+        func validate(for root: BTreeNode) {
+            precondition(identity === root.contentsRef.identity && mutationCount == root.mutationCount, "Invalid index")
+        }
+
+        func validate(_ other: Self) {
+            precondition(identity === other.identity && mutationCount == other.mutationCount, "Incompatible indices")
+        }
+
+        func assertValid(for root: BTreeNode) {
+            assert(identity === root.contentsRef.identity && mutationCount == root.mutationCount)
+        }
+
+        func assertValid(_ other: Self) {
+            assert(identity === other.identity && mutationCount == other.mutationCount)
+        }
+
+        func cursor(in root: BTreeNode) -> Index {
+            validate(for: root)
+            return Index(offsetBy: position, in: root)
+        }
+
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            lhs.validate(rhs)
+            return lhs.position == rhs.position
+        }
+
+        static func < (lhs: Self, rhs: Self) -> Bool {
+            lhs.validate(rhs)
+            return lhs.position < rhs.position
+        }
+    }
+
     struct PathElement {
         // An index is valid only if its root present and its mutation
         // count is equal to the root's mutation count. If both of those
@@ -1246,17 +1296,23 @@ extension BTreeNode where Summary: BTreeDefaultMetric {
     func count<M>(in range: Range<Index>, using metric: M) -> M.Unit where M: BTreeMetric<Summary> {
         range.lowerBound.assertValid(for: self)
         range.upperBound.assertValid(for: self)
+        return count(in: range.lowerBound.position..<range.upperBound.position, using: metric)
+    }
 
-        if range.lowerBound.position == range.upperBound.position {
+    // Counting needs offsets, not traversal paths. Callers with lightweight
+    // positions validate their provenance before entering this overload.
+    func count<M>(in range: Range<Int>, using metric: M) -> M.Unit where M: BTreeMetric<Summary> {
+        assert(range.lowerBound >= 0 && range.upperBound <= count)
+        if range.isEmpty {
             return 0
         }
 
-        if range.lowerBound.position == 0 && range.upperBound.position == count {
+        if range.lowerBound == 0 && range.upperBound == count {
             // If we're showing the entire tree, counting .leading and .trailing should
             // always return the same number.
             return measure(using: metric, edge: .trailing)
         } else {
-            return count(metric, upThrough: range.upperBound.position - 1, edge: .leading) - count(metric, upThrough: range.lowerBound.position, edge: .trailing)
+            return count(metric, upThrough: range.upperBound - 1, edge: .leading) - count(metric, upThrough: range.lowerBound, edge: .trailing)
         }
     }
 }

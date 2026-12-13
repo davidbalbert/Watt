@@ -24,25 +24,14 @@ struct Rope: BTree {
     init(_ root: BTreeNode<RopeSummary>) {
         self.root = root
 
-        let start = root.startIndex
-        let end = root.endIndex
+        let start = BTreeNode<RopeSummary>.Position(offsetBy: 0, in: root)
+        let end = BTreeNode<RopeSummary>.Position(offsetBy: root.count, in: root)
         assert(start <= end)
         self.bounds = Range(uncheckedBounds: (Index(start, alignment: .line), Index(end, alignment: .line)))
     }
 }
 
-// The compiler checks that root, and everything in a Rope's nodes, is Sendable.
-// It can't check bounds: Rope.Index refers to root's nodes through weak and
-// unowned references, so indices aren't Sendable. But a rope's bounds only refer
-// to its own root, which it retains. When two ropes share nodes, neither can edit
-// them in place, so it's safe to read bounds on another thread.
-extension Rope: @unchecked Sendable {}
-
-// Rope's @unchecked conformance doesn't check root. This does.
-private func checkRootIsSendable() {
-    func isSendable<T: Sendable>(_: T.Type) {}
-    isSendable(BTreeNode<RopeSummary>.self)
-}
+extension Rope: Sendable {}
 
 struct RopeSummary: BTreeSummary, Sendable {
     var utf16: Int
@@ -860,20 +849,24 @@ fileprivate func boundary(for s: Substring, startingAt minSplit: Int) -> String.
 // MARK: - Index
 
 extension Rope {
-    struct Index {
-        enum Alignment: Comparable {
+    struct Index: Sendable {
+        enum Alignment: Comparable, Sendable {
             case byte
             case unicodeScalar
             case character
             case line
         }
 
-        var i: BTreeNode<RopeSummary>.Index
+        var i: BTreeNode<RopeSummary>.Position
         var alignment: Alignment
 
-        init(_ i: BTreeNode<RopeSummary>.Index, alignment: Alignment) {
+        init(_ i: BTreeNode<RopeSummary>.Position, alignment: Alignment) {
             self.i = i
             self.alignment = alignment
+        }
+
+        init(_ cursor: BTreeNode<RopeSummary>.Index, alignment: Alignment) {
+            self.init(BTreeNode<RopeSummary>.Position(cursor), alignment: alignment)
         }
 
         init?(_ i: BTreeNode<RopeSummary>.Index?, alignment: Alignment) {
@@ -914,7 +907,35 @@ extension Rope.Index: Comparable {
 }
 
 
-extension Rope.Index {
+extension Rope {
+    // The traversal cache is separate from a collection position. Its root is
+    // borrowed: Swift prevents the cursor from outliving that borrow, and the
+    // cache's weak/unowned references do not force a CoW copy.
+    struct Cursor: ~Escapable {
+        private var i: BTreeNode<RopeSummary>.Index
+
+        @_lifetime(borrow root)
+        init(at index: Index, in root: borrowing BTreeNode<RopeSummary>) {
+            self.i = index.i.cursor(in: root)
+        }
+
+        @_lifetime(borrow root)
+        fileprivate init(cached index: BTreeNode<RopeSummary>.Index, in root: borrowing BTreeNode<RopeSummary>) {
+            index.assertValid(for: root)
+            self.i = index
+        }
+
+        var position: Int { i.position }
+
+        @discardableResult
+        mutating func next<M: RopeMetric>(using metric: M, edge: BTreeMetricEdge) -> Index? {
+            guard i.next(using: metric, edge: edge) != nil else { return nil }
+            return Index(i, alignment: metric.alignment)
+        }
+    }
+}
+
+extension Rope.Cursor {
     func readUTF8() -> UTF8.CodeUnit? {
         guard let (chunk, offset) = i.read() else {
             return nil
@@ -964,15 +985,15 @@ extension Rope.Index {
             return chunk.string[ci]
         }
 
-        var end = self
-        if end.i.next(using: .characters, edge: .leading) == nil {
-            end = Rope(i.root).endIndex
+        var end = i
+        if end.next(using: .characters, edge: .leading) == nil {
+            end = i.root.endIndex
         }
 
         var s = ""
         s.reserveCapacity(end.position - position)
 
-        var i = self
+        var i = i
         while true {
             let count = min(chunk.count - offset, end.position - i.position)
 
@@ -988,7 +1009,7 @@ extension Rope.Index {
                 break
             }
 
-            (chunk, offset) = i.i.nextLeaf()!
+            (chunk, offset) = i.nextLeaf()!
         }
 
         assert(s.count == 1)
@@ -1060,8 +1081,8 @@ extension Rope: RopeView {
         .unicodeScalars
     }
 
-    func readElement(at i: Index) -> Character {
-        i.readChar()!
+    func readElement(at cursor: borrowing Cursor) -> Character {
+        cursor.readChar()!
     }
 }
 
@@ -1172,7 +1193,7 @@ extension Rope {
                 }
             }
 
-            let (chunk, offset) = upperBound.i.read()!
+            let (chunk, offset) = upperBound.i.cursor(in: rope.root).read()!
             let i = chunk.string.utf8Index(at: offset)
 
             if i <= chunk.firstBreak {
@@ -1237,7 +1258,7 @@ protocol RopeView: BidirectionalCollection where Index == Rope.Index, SubSequenc
     var sliceMetric: SliceMetric { get }
 
     init(base: Rope, bounds: Range<Index>)
-    func readElement(at i: Index) -> Element
+    func readElement(at cursor: borrowing Rope.Cursor) -> Element
 
     // These have default implementations
     func index(at offset: Int) -> Index
@@ -1250,12 +1271,42 @@ extension RopeView {
     var root: BTreeNode<RopeSummary> {
         base.root
     }
+
+    func readElement(at i: Index) -> Element {
+        readElement(at: Rope.Cursor(at: i, in: root))
+    }
+
+    func makeIterator() -> RopeIterator<Self> {
+        RopeIterator(self)
+    }
+}
+
+// IteratorProtocol is escapable, so it must own its snapshot. Its traversal
+// cache borrows that snapshot only during next(), rather than retaining a
+// second root inside the cache.
+struct RopeIterator<View: RopeView>: IteratorProtocol {
+    let view: View
+    private var index: BTreeNode<RopeSummary>.Index
+
+    init(_ view: View) {
+        self.view = view
+        self.index = view.startIndex.i.cursor(in: view.root)
+    }
+
+    mutating func next() -> View.Element? {
+        guard index.position < view.endIndex.position else { return nil }
+        let element = view.readElement(at: Rope.Cursor(cached: index, in: view.root))
+        index.next(using: view.metric, edge: view.edge)
+        return element
+    }
 }
 
 // BidirectionalCollection
 extension RopeView {
     var count: Int {
-        root.count(in: btreeBounds, using: metric)
+        startIndex.assertValid(for: base)
+        endIndex.assertValid(for: base)
+        return root.count(in: Range(unvalidatedRange: bounds), using: metric)
     }
 
     var startIndex: Index {
@@ -1270,7 +1321,7 @@ extension RopeView {
         startIndex.i.assertValid(for: base.root)
         startIndex.i.assertValid(endIndex.i)
         assert(startIndex.i.position <= endIndex.i.position)
-        return Range(uncheckedBounds: (startIndex.i, endIndex.i))
+        return Range(uncheckedBounds: (startIndex.i.cursor(in: root), endIndex.i.cursor(in: root)))
     }
 
     subscript(position: Index) -> Element {
@@ -1285,37 +1336,37 @@ extension RopeView {
         if r.lowerBound.alignment >= sliceMetric.alignment {
             start = Index(r.lowerBound.i, alignment: .line)
         } else {
-            start = Index(root.index(roundingDown: r.lowerBound.i, in: btreeBounds, using: sliceMetric, edge: edge), alignment: .line)
+            start = Index(root.index(roundingDown: r.lowerBound.i.cursor(in: root), in: btreeBounds, using: sliceMetric, edge: edge), alignment: .line)
         }
 
         let end: Rope.Index
         if r.upperBound.alignment >= sliceMetric.alignment {
             end = Index(r.upperBound.i, alignment: .line)
         } else {
-            end = Index(root.index(roundingDown: r.upperBound.i, in: btreeBounds, using: sliceMetric, edge: edge), alignment: .line)
+            end = Index(root.index(roundingDown: r.upperBound.i.cursor(in: root), in: btreeBounds, using: sliceMetric, edge: edge), alignment: .line)
         }
 
         return SubSequence(base: base, bounds: start..<end)
     }
 
     func index(before i: consuming Index) -> Index {
-        Index(root.index(before: i.i, in: btreeBounds, using: metric, edge: edge, isKnownAligned: i.alignment >= metric.alignment), alignment: metric.alignment)
+        Index(root.index(before: i.i.cursor(in: root), in: btreeBounds, using: metric, edge: edge, isKnownAligned: i.alignment >= metric.alignment), alignment: metric.alignment)
     }
 
     func index(after i: consuming Index) -> Index {
-        Index(root.index(after: i.i, in: btreeBounds, using: metric, edge: edge), alignment: metric.alignment)
+        Index(root.index(after: i.i.cursor(in: root), in: btreeBounds, using: metric, edge: edge), alignment: metric.alignment)
     }
 
     func index(_ i: consuming Index, offsetBy distance: Int) -> Index {
-        Index(root.index(i.i, offsetBy: distance, in: btreeBounds, using: metric, edge: edge), alignment: metric.alignment)
+        Index(root.index(i.i.cursor(in: root), offsetBy: distance, in: btreeBounds, using: metric, edge: edge), alignment: metric.alignment)
     }
 
     func index(_ i: consuming Index, offsetBy distance: Int, limitedBy limit: Index) -> Index? {
-        Index(root.index(i.i, offsetBy: distance, limitedBy: limit.i, in: btreeBounds, using: metric, edge: edge, isKnownAligned: i.alignment >= metric.alignment), alignment: metric.alignment)
+        Index(root.index(i.i.cursor(in: root), offsetBy: distance, limitedBy: limit.i.cursor(in: root), in: btreeBounds, using: metric, edge: edge, isKnownAligned: i.alignment >= metric.alignment), alignment: metric.alignment)
     }
 
     func distance(from start: Index, to end: Index) -> Int {
-        root.distance(from: start.i, to: end.i, in: btreeBounds, using: metric, edge: edge)
+        root.distance(from: start.i.cursor(in: root), to: end.i.cursor(in: root), in: btreeBounds, using: metric, edge: edge)
     }
 }
 
@@ -1332,11 +1383,11 @@ extension RopeView {
         if i.alignment >= metric.alignment {
             return i
         }
-        return Index(root.index(roundingDown: i.i, in: btreeBounds, using: metric, edge: edge), alignment: metric.alignment)
+        return Index(root.index(roundingDown: i.i.cursor(in: root), in: btreeBounds, using: metric, edge: edge), alignment: metric.alignment)
     }
 
     func isBoundary(_ i: Index) -> Bool {
-        root.isBoundary(i.i, in: btreeBounds, using: metric, edge: edge)
+        root.isBoundary(i.i.cursor(in: root), in: btreeBounds, using: metric, edge: edge)
     }
 }
 
@@ -1373,13 +1424,13 @@ extension Rope {
             .utf8
         }
 
-        func readElement(at i: Index) -> UTF8.CodeUnit {
-            i.readUTF8()!
+        func readElement(at cursor: borrowing Cursor) -> UTF8.CodeUnit {
+            cursor.readUTF8()!
         }
 
         // faster than using root.index(at:in:using:edge:)
         func index(at offset: Int) -> Index {
-            Index(root.index(at: offset), alignment: .byte)
+            Index(BTreeNode<RopeSummary>.Position(offsetBy: offset, in: root), alignment: .byte)
         }
     }
 }
@@ -1413,7 +1464,9 @@ extension Rope.UTF16View {
     typealias Index = Rope.Index
 
     var count: Int {
-        root.count(in: btreeBounds, using: .utf16)
+        startIndex.assertValid(for: base)
+        endIndex.assertValid(for: base)
+        return root.count(in: Range(unvalidatedRange: bounds), using: .utf16)
     }
 
    var startIndex: Index {
@@ -1428,15 +1481,15 @@ extension Rope.UTF16View {
         startIndex.i.assertValid(for: base.root)
         startIndex.i.assertValid(endIndex.i)
         assert(startIndex.i.position <= endIndex.i.position)
-        return Range(uncheckedBounds: (startIndex.i, endIndex.i))
+        return Range(uncheckedBounds: (startIndex.i.cursor(in: root), endIndex.i.cursor(in: root)))
     }
 
     func index(_ i: consuming Index, offsetBy distance: Int) -> Index {
-        Index(root.index(i.i, offsetBy: distance, in: btreeBounds, using: .utf16, edge: .leading), alignment: .unicodeScalar)
+        Index(root.index(i.i.cursor(in: root), offsetBy: distance, in: btreeBounds, using: .utf16, edge: .leading), alignment: .unicodeScalar)
     }
 
     func distance(from start: Index, to end: Index) -> Int {
-        root.distance(from: start.i, to: end.i, in: btreeBounds, using: .utf16, edge: .leading)
+        root.distance(from: start.i.cursor(in: root), to: end.i.cursor(in: root), in: btreeBounds, using: .utf16, edge: .leading)
     }
 }
 
@@ -1468,8 +1521,8 @@ extension Rope {
             .unicodeScalars
         }
 
-        func readElement(at i: Index) -> UnicodeScalar {
-            i.readScalar()!
+        func readElement(at cursor: borrowing Cursor) -> UnicodeScalar {
+            cursor.readScalar()!
         }
     }
 }
@@ -1546,11 +1599,13 @@ extension Rope.LineView {
         startIndex.i.assertValid(for: base.root)
         startIndex.i.assertValid(endIndex.i)
         assert(startIndex.i.position <= endIndex.i.position)
-        return Range(uncheckedBounds: (startIndex.i, endIndex.i))
+        return Range(uncheckedBounds: (startIndex.i.cursor(in: root), endIndex.i.cursor(in: root)))
     }
 
     var count: Int {
-        root.count(in: btreeBounds, using: .newlines) + 1
+        startIndex.assertValid(for: base)
+        endIndex.assertValid(for: base)
+        return root.count(in: Range(unvalidatedRange: bounds), using: .newlines) + 1
     }
 
     subscript(position: Index) -> Subrope {
@@ -1571,23 +1626,23 @@ extension Rope.LineView {
     }
 
     func index(before i: Index) -> Index {
-        Index(root.index(before: i.i, in: btreeBounds, using: .newlines, edge: .trailing, isKnownAligned: i.alignment >= .line), alignment: .line)
+        Index(root.index(before: i.i.cursor(in: root), in: btreeBounds, using: .newlines, edge: .trailing, isKnownAligned: i.alignment >= .line), alignment: .line)
     }
 
     func index(after i: Index) -> Index {
-        Index(root.index(after: i.i, in: btreeBounds, using: .newlines, edge: .trailing), alignment: .line)
+        Index(root.index(after: i.i.cursor(in: root), in: btreeBounds, using: .newlines, edge: .trailing), alignment: .line)
     }
 
     func index(_ i: Index, offsetBy distance: Int) -> Index {
-        Index(root.index(i.i, offsetBy: distance, in: btreeBounds, using: .newlines, edge: .trailing), alignment: .line)
+        Index(root.index(i.i.cursor(in: root), offsetBy: distance, in: btreeBounds, using: .newlines, edge: .trailing), alignment: .line)
     }
 
     func index(_ i: Index, offsetBy distance: Int, limitedBy limit: Index) -> Index? {
-        Index(root.index(i.i, offsetBy: distance, limitedBy: limit.i, in: btreeBounds, using: .newlines, edge: .trailing, isKnownAligned: i.alignment >= .line), alignment: .line)
+        Index(root.index(i.i.cursor(in: root), offsetBy: distance, limitedBy: limit.i.cursor(in: root), in: btreeBounds, using: .newlines, edge: .trailing, isKnownAligned: i.alignment >= .line), alignment: .line)
     }
 
     func distance(from start: Index, to end: Index) -> Int {
-        root.distance(from: start.i, to: end.i, in: btreeBounds, using: .newlines, edge: .trailing)
+        root.distance(from: start.i.cursor(in: root), to: end.i.cursor(in: root), in: btreeBounds, using: .newlines, edge: .trailing)
     }
 }
 
@@ -1604,11 +1659,11 @@ extension Rope.LineView {
         if i.alignment >= .line {
             return i
         }
-        return Index(root.index(roundingDown: i.i, in: btreeBounds, using: .newlines, edge: .trailing), alignment: .line)
+        return Index(root.index(roundingDown: i.i.cursor(in: root), in: btreeBounds, using: .newlines, edge: .trailing), alignment: .line)
     }
 
     func isBoundary(_ i: Index) -> Bool {
-        root.isBoundary(i.i, in: btreeBounds, using: .newlines, edge: .trailing)
+        root.isBoundary(i.i.cursor(in: root), in: btreeBounds, using: .newlines, edge: .trailing)
     }
 }
 
@@ -1643,8 +1698,8 @@ struct Subrope: RopeView {
         .unicodeScalars
     }
 
-    func readElement(at i: Index) -> Character {
-        i.readChar()!
+    func readElement(at cursor: borrowing Rope.Cursor) -> Character {
+        cursor.readChar()!
     }
 }
 
@@ -1764,20 +1819,20 @@ extension String {
         self.reserveCapacity(subrope.utf8.count)
 
         // manually iterate over chunks, starting at subrope.startIndex, slicing the first and last chunk if necessary
-        var i = subrope.startIndex
-        let end = subrope.endIndex
+        var i = subrope.startIndex.i.cursor(in: subrope.root)
+        let end = subrope.endIndex.i.cursor(in: subrope.root)
 
-        while i.i.isValid && i.position < end.position {
-            let chunk = i.i.read()!.0
+        while i.isValid && i.position < end.position {
+            let chunk = i.read()!.0
 
-            if i.i.offsetInLeaf == 0 && i.i.offsetOfLeaf + chunk.count <= end.i.offsetOfLeaf {
+            if i.offsetInLeaf == 0 && i.offsetOfLeaf + chunk.count <= end.offsetOfLeaf {
                 append(chunk.string)
             } else {
-                let j = i.i.offsetInLeaf == 0 ? chunk.string.startIndex : chunk.string.utf8Index(at: i.i.offsetInLeaf)
+                let j = i.offsetInLeaf == 0 ? chunk.string.startIndex : chunk.string.utf8Index(at: i.offsetInLeaf)
 
                 let k: String.Index
-                if i.i.offsetOfLeaf == end.i.offsetOfLeaf && end.i.offsetInLeaf < chunk.count {
-                    k = chunk.string.utf8Index(at: end.i.offsetInLeaf)
+                if i.offsetOfLeaf == end.offsetOfLeaf && end.offsetInLeaf < chunk.count {
+                    k = chunk.string.utf8Index(at: end.offsetInLeaf)
                 } else {
                     k = chunk.string.endIndex
                 }
@@ -1785,7 +1840,7 @@ extension String {
                 append(contentsOf: chunk.string[j..<k])
             }
 
-            i.i.nextLeaf()
+            i.nextLeaf()
         }
     }
 }
