@@ -546,7 +546,11 @@ struct DropManager<DropInfo> {
 
         var count = 0
         draggingInfo.enumerateDraggingItems(options: .clearNonenumeratedImages, for: view, classes: classes, searchOptions: searchOptions) { draggingItem, index, stop in
-            let handler = handlers.first { $0.matches(operationMask: draggingInfo.draggingSourceOperationMask) }!
+            guard let handler = handlers.first(where: {
+                $0.matchesType(of: draggingItem) && $0.matches(operationMask: draggingInfo.draggingSourceOperationMask)
+            }) else {
+                return
+            }
 
             if let preview = handler.preview(draggingItem) {
                 draggingItem.draggingFrame = preview.frame
