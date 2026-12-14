@@ -32,9 +32,7 @@ extension TextView: @MainActor NSTextInputClient {
             attrRope = AttributedRope(string as! String, attributes: typingAttributes)
         }
 
-        replaceSubrange(range, with: attrRope)
-        print("insertText - ", terminator: "")
-        unmarkText()
+        replaceSubrange(range, with: attrRope, kind: .typing)
     }
 
     override func doCommand(by selector: Selector) {
@@ -53,21 +51,19 @@ extension TextView: @MainActor NSTextInputClient {
         // Keep input-method decorations out of the shared buffer and undo history.
         let supplied = string as? NSAttributedString
         let text = supplied?.string ?? (string as! String)
-        replaceSubrange(range, with: AttributedRope(text, attributes: typingAttributes))
+        guard !text.isEmpty else {
+            cancelComposition()
+            return
+        }
+        replaceSubrange(range, with: text, kind: .marked)
 
         let start = buffer.index(fromOldIndex: range.lowerBound)
         let anchor = buffer.utf16.index(start, offsetBy: selectedRange.lowerBound)
         let head = buffer.utf16.index(anchor, offsetBy: selectedRange.length)
 
-        let markedRange: Range<Buffer.Index>?
-        if text.isEmpty {
-            markedRange = nil
-        } else {
-            let end = buffer.index(start, offsetBy: text.count)
-            markedRange = start..<end
-            markedText = supplied.map { AttributedRope($0) }
-            layoutManager.removeLineLayers(touching: start..<end)
-        }
+        let markedRange = start..<buffer.utf8.index(at: start.position + text.utf8.count)
+        markedText = supplied.map { AttributedRope($0) }
+        layoutManager.removeLineLayers(touching: markedRange)
 
         if anchor == head {
             selection = Selection(caretAt: anchor, affinity: anchor == buffer.endIndex ? .upstream : .downstream, granularity: .character, xOffset: nil, markedRange: markedRange)
@@ -77,9 +73,12 @@ extension TextView: @MainActor NSTextInputClient {
     }
 
     func unmarkText() {
-        guard let range = selection.markedRange else { return }
+        guard let composition, let range = selection.markedRange else { return }
+        self.composition = nil
         layoutManager.removeLineLayers(touching: range)
         selection = selection.unmarked
+        composition.after = SavedSelection(selection)
+        document?.record(composition)
         needsTextLayout = true
     }
 
@@ -191,52 +190,60 @@ extension TextView {
 
     func discardMarkedText() {
         inputContext?.discardMarkedText()
+        breakTypingRun()
+    }
+
+    func breakTypingRun() {
         unmarkText()
+        document?.typingRun = nil
     }
 
-    func replaceSubrange(_ subrange: Range<Buffer.Index>, with s: AttributedRope) {
+    func cancelComposition() {
+        guard let composition else { return }
+        self.composition = nil
+        buffer.replaceSubrange(Range(composition.range, in: buffer), with: composition.removed)
+        selection = composition.before.restored(in: buffer)
+    }
+
+    func replaceSubrange(_ range: Range<Buffer.Index>, with string: String, kind: TextEdit.Kind = .command) {
+        replaceSubrange(range, with: AttributedRope(string, attributes: typingAttributes), kind: kind)
+    }
+
+    func replaceSubrange(_ subrange: Range<Buffer.Index>, with s: AttributedRope, kind: TextEdit.Kind = .command) {
+        if let previous = document?.activeTextView, previous !== self { previous.unmarkText() }
+        document?.activeTextView = self
+        if composition != nil && (subrange != selection.markedRange || (kind != .marked && kind != .typing)) {
+            unmarkText()
+        }
         let start = buffer.text.unicodeScalars.index(roundingDown: subrange.lowerBound)
         let end = buffer.text.unicodeScalars.index(roundingDown: subrange.upperBound)
         let r = start..<end
-
-        let undoContents = AttributedRope(buffer[r])
-
-        buffer.replaceSubrange(r, with: s)
-        updateStateAfterReplacingSubrange(r, withStringOfCount: s.count)
-
-        let undoRange = r.lowerBound.position..<(r.lowerBound.position + s.count)
-
-        undoManager?.registerUndo(withTarget: self) { target in
-            let u = Range(undoRange, in: target.buffer)
-            target.replaceSubrange(u, with: undoContents)
+        guard !r.isEmpty || !s.isEmpty else {
+            if kind == .command { document?.typingRun = nil }
+            return
         }
-    }
-
-    func replaceSubrange(_ subrange: Range<Buffer.Index>, with s: String) {
-        let start = buffer.text.unicodeScalars.index(roundingDown: subrange.lowerBound)
-        let end = buffer.text.unicodeScalars.index(roundingDown: subrange.upperBound)
-        let r = start..<end
-
-        let undoContents = String(buffer[r])
-
+        let before = SavedSelection(selection)
+        let removed = AttributedRope(buffer[r])
+        let inserted = start.position..<(start.position + s.text.utf8.count)
         buffer.replaceSubrange(r, with: s)
-        updateStateAfterReplacingSubrange(r, withStringOfCount: s.count)
-
-        let undoRange = r.lowerBound.position..<(r.lowerBound.position + s.count)
-
-        undoManager?.registerUndo(withTarget: self) { target in
-            let u = Range(undoRange, in: target.buffer)
-            target.replaceSubrange(u, with: undoContents)
+        if kind == .transpose {
+            selection = Selection(range: Range(inserted, in: buffer), affinity: .downstream, granularity: .character, xOffset: nil, markedRange: nil)
+        } else {
+            var head = buffer.text.index(roundingDown: buffer.utf8.index(at: inserted.upperBound))
+            // The insertion can join the following character. Move past it without expanding the undo range.
+            if !inserted.isEmpty && head.position < inserted.upperBound {
+                head = buffer.index(after: head)
+            }
+            selection = Selection(caretAt: head, affinity: head == buffer.endIndex ? .upstream : .downstream, granularity: .character)
         }
-    }
-
-    func updateStateAfterReplacingSubrange(_ subrange: Range<Buffer.Index>, withStringOfCount count: Int) {
-        // TODO: Once we have multiple selections, we have to make sure to put each
-        // selection in the correct location.
-        let head = buffer.index(buffer.index(fromOldIndex: subrange.lowerBound), offsetBy: count)
-        let affinity: Affinity = head == buffer.endIndex ? .upstream : .downstream
-        selection = Selection(caretAt: head, affinity: affinity, granularity: .character, xOffset: nil, markedRange: nil)
-        
+        let edit = TextEdit(range: inserted, removed: composition?.removed ?? removed, before: composition?.before ?? before,
+                            after: SavedSelection(selection), kind: kind == .marked ? .typing : kind)
+        if kind == .marked {
+            composition = edit
+        } else {
+            composition = nil
+            document?.record(edit)
+        }
         scrollSelectionToVisible()
     }
 }

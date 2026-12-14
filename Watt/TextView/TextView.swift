@@ -97,6 +97,9 @@ class TextView: NSView, @MainActor ClipViewDelegate {
         return theme.markedTextAttributes
     }
 
+    weak var document: Document?
+    var composition: TextEdit?
+
     var buffer: Buffer {
         get {
             layoutManager.buffer

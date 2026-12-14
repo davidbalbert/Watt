@@ -22,6 +22,7 @@ extension TextView {
 
     override func becomeFirstResponder() -> Bool {
         guard super.becomeFirstResponder() else { return false }
+        document?.activeTextView = self
         isFirstResponder = true
         setSelectionNeedsDisplay()
         needsInsertionPointLayout = true
@@ -31,6 +32,7 @@ extension TextView {
 
     override func resignFirstResponder() -> Bool {
         guard super.resignFirstResponder() else { return false }
+        breakTypingRun()
         isFirstResponder = false
         setSelectionNeedsDisplay()
         updateInsertionPointTimer()
@@ -38,11 +40,13 @@ extension TextView {
     }
 
     @objc func windowDidBecomeKey(_ notification: Notification) {
+        if isFirstResponder { document?.activeTextView = self }
         setSelectionNeedsDisplay()
         updateInsertionPointTimer()
     }
 
     @objc func windowDidResignKey(_ notification: Notification) {
+        if isFirstResponder { breakTypingRun() }
         setSelectionNeedsDisplay()
         updateInsertionPointTimer()
     }
