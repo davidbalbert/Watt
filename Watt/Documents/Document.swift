@@ -235,41 +235,50 @@ class Document: BaseDocument {
                         return
                     }
 
-                    // NSDocument's completion handlers aren't Sendable, but we only call them on the main thread.
-                    nonisolated(unsafe) let fileDone = fileDone
-                    nonisolated(unsafe) let activityDone = activityDone
+                    // Release file access after coordination ends, but keep the activity
+                    // until the user dismisses any error sheet.
+                    let finish: @MainActor (Error?) -> Void = { [self] error in
+                        fileDone()
+                        if let error {
+                            presentErrorAsSheet(error, activityCompletionHandler: activityDone)
+                        } else {
+                            activityDone()
+                        }
+                    }
 
                     // Coordinating can wait on other processes, so the accessor runs on a background queue.
                     // If the user saves while it waits, NSDocument blocks the main thread until this activity
                     // ends, so reload with continueAsynchronousWorkOnMainThread, which runs even then. Read
                     // access ends when the accessor returns, so wait for the reload.
-                    let intent = NSFileAccessIntent.readingIntent(with: fileURL, options: .withoutChanges)
-                    NSFileCoordinator(filePresenter: self).coordinate(with: [intent], queue: OperationQueue()) { [self] error in
-                        let reloaded = DispatchSemaphore(value: 0)
-                        continueAsynchronousWorkOnMainThread { [self] in
-                            MainActor.assumeIsolated {
-                                defer { activityDone() }
-                                defer { fileDone() }
+                    DispatchQueue.global().async { [self] in
+                        var coordinationError: NSError?
+                        let reloadError = OSAllocatedUnfairLock<Error?>(initialState: nil)
+                        NSFileCoordinator(filePresenter: self).coordinate(readingItemAt: fileURL, options: .withoutChanges, error: &coordinationError) { url in
+                            let reloaded = DispatchSemaphore(value: 0)
+                            continueAsynchronousWorkOnMainThread { [self] in
+                                MainActor.assumeIsolated {
+                                    defer { reloaded.signal() }
+                                    do {
+                                        var url = url
+                                        url.removeCachedResourceValue(forKey: .contentModificationDateKey)
+                                        guard let date = try url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
+                                              let fileModificationDate, date != fileModificationDate else {
+                                            return
+                                        }
 
-                                do {
-                                    if let error {
-                                        throw error
+                                        try revert(toContentsOf: url, ofType: fileType)
+                                    } catch {
+                                        reloadError.withLock { $0 = error }
                                     }
-
-                                    let date = try intent.url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate!
-
-                                    if fileModificationDate == nil || date == fileModificationDate {
-                                        return
-                                    }
-
-                                    try revert(toContentsOf: intent.url, ofType: fileType)
-                                } catch {
-                                    presentErrorAsSheet(error)
                                 }
                             }
-                            reloaded.signal()
+                            reloaded.wait()
                         }
-                        reloaded.wait()
+
+                        let error = coordinationError ?? reloadError.withLock { $0 }
+                        continueAsynchronousWorkOnMainThread {
+                            MainActor.assumeIsolated { finish(error) }
+                        }
                     }
                 }
             }
@@ -315,13 +324,5 @@ class Document: BaseDocument {
 
         // Closes all of the document's windows and removes the document from its document controller.
         super.close()
-    }
-
-    func presentErrorAsSheet(_ error: Error) {
-        if let windowForSheet {
-            presentError(error, modalFor: windowForSheet, delegate: nil, didPresent: nil, contextInfo: nil)
-        } else {
-            presentError(error)
-        }
     }
 }
