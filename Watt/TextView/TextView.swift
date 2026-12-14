@@ -26,7 +26,6 @@ class TextView: NSView, @MainActor ClipViewDelegate {
 
     var font: NSFont = .monospacedSystemFont(ofSize: 12, weight: .regular) {
         didSet {
-            buffer.contents.font = font
             lineNumberView.font = font
             typingAttributes.font = font
             defaultAttributes.font = font

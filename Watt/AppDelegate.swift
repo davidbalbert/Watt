@@ -8,8 +8,26 @@
 import Cocoa
 
 @main
-class AppDelegate: NSObject, NSApplicationDelegate {
+class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private var previouslyDiscardedDrafts: Set<String> = []
+    @MainActor private lazy var settingsWindowController = SettingsWindowController()
+
+    @MainActor @IBAction func showSettings(_ sender: Any?) {
+        settingsWindowController.showWindow(sender)
+        settingsWindowController.window?.makeKeyAndOrderFront(sender)
+    }
+
+    @IBAction func toggleHiddenFiles(_ sender: Any?) {
+        UserDefaults.standard.showHiddenFiles.toggle()
+    }
+
+    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        if menuItem.action == #selector(toggleHiddenFiles(_:)) {
+            menuItem.title = UserDefaults.standard.showHiddenFiles
+                ? String(localized: "Hide Hidden Files") : String(localized: "Show Hidden Files")
+        }
+        return true
+    }
 
     func applicationWillFinishLaunching(_ notification: Notification) {
         previouslyDiscardedDrafts = Document.discardedEditorRestorationIDs
@@ -21,6 +39,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             UserDefaults.Keys.autosaveMode: UserDefaults.AutosaveMode.inPlace.rawValue,
         ])
 
+        NSApp.appearance = UserDefaults.standard.appearanceMode.appearance
         NSWindow.allowsAutomaticWindowTabbing = false
         let documentController = DocumentController()
         NotificationCenter.default.addObserver(documentController, selector: #selector(DocumentController.finishRestoringWindows(_:)),
