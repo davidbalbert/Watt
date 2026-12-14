@@ -182,6 +182,92 @@ final class DocumentTests: XCTestCase {
         wait(for: [activityRan], timeout: 10)
     }
 
+    @MainActor
+    func testExternalChangePreservesEditsAndUndoHistory() throws {
+        // Cover both an already-edited document and typing while coordination waits.
+        for editWhileWaiting in [false, true] {
+            let url = FileManager.default.temporaryDirectory.appending(path: "\(UUID()).txt")
+            defer { try? FileManager.default.removeItem(at: url) }
+
+            let type = UTType.plainText.identifier
+            let doc = try Document(type: type)
+            defer { doc.close() }
+            guard case let .text(buffer) = doc.storage else {
+                XCTFail("expected a text document")
+                return
+            }
+
+            buffer.replaceSubrange(buffer.documentRange, with: "original")
+            let saved = expectation(description: "saved")
+            doc.save(to: url, ofType: type, for: .saveOperation) { error in
+                XCTAssertNil(error)
+                saved.fulfill()
+            }
+            wait(for: [saved], timeout: 10)
+
+            // Leave the document out of the controller so only our explicit notification
+            // below starts a reload, and automatic presenter saves cannot hide the conflict.
+            var edited = false
+            func edit() {
+                let undo = doc.undoManager!
+                undo.beginUndoGrouping()
+                buffer.replaceSubrange(buffer.documentRange, with: "unsaved ours")
+                undo.registerUndo(withTarget: buffer) { target in
+                    target.replaceSubrange(target.documentRange, with: "original")
+                }
+                undo.endUndoGrouping()
+                doc.updateChangeCount(.changeDone)
+                edited = true
+                XCTAssertTrue(doc.hasUnautosavedChanges)
+            }
+            if !editWhileWaiting { edit() }
+            let modificationDate = doc.fileModificationDate
+
+            let other = SlowPresenter(url: url)
+            let finished = expectation(description: "reload activity finished")
+            other.whileReaderWaits = {
+                DispatchQueue.main.async {
+                    if !edited { edit() }
+                    // This activity runs only after the reload releases its activity.
+                    doc.performActivity(withSynchronousWaiting: false) { done in
+                        done()
+                        finished.fulfill()
+                    }
+                }
+            }
+            NSFileCoordinator.addFilePresenter(other)
+            defer { NSFileCoordinator.removeFilePresenter(other) }
+
+            try "theirs".write(to: url, atomically: true, encoding: .utf8)
+            doc.presentedItemDidChange()
+            wait(for: [finished], timeout: 10)
+
+            XCTAssertEqual(other.mainThreadRanWhileReaderWaited.withLock { $0 }, true)
+            XCTAssertEqual(String(buffer.text), "unsaved ours")
+            XCTAssertTrue(doc.hasUnautosavedChanges)
+            XCTAssertEqual(doc.fileModificationDate, modificationDate)
+            XCTAssertTrue(doc.undoManager!.canUndo)
+
+            // The unchanged modification date must leave AppKit's conflict detection intact.
+            let conflicted = expectation(description: "save detects external change")
+            doc.save(to: url, ofType: type, for: .saveOperation) { error in
+                let error = error as NSError?
+                XCTAssertEqual(error?.domain, NSCocoaErrorDomain)
+                XCTAssertNotNil(error?.userInfo[NSRecoveryAttempterErrorKey])
+                XCTAssertFalse(error?.localizedRecoveryOptions?.isEmpty ?? true)
+                conflicted.fulfill()
+            }
+            wait(for: [conflicted], timeout: 10)
+            XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "theirs")
+            let undo = doc.undoManager!
+            // Avoid scheduling AppKit's undo-triggered autosaving safety UI after this
+            // headless document closes and the temporary file is removed.
+            doc.undoManager = nil
+            undo.undo()
+            XCTAssertEqual(String(buffer.text), "original")
+        }
+    }
+
     // Another process changes the file. File coordination doesn't always ask other to
     // relinquish for the reload's read, so change the file until it does.
     func changeFileUntilReloadWaits(for other: SlowPresenter, buffer: Buffer) {

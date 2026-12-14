@@ -262,6 +262,10 @@ class Document: BaseDocument {
                                         return
                                     }
 
+                                    // The user can edit while coordination waits. Keep those edits and the
+                                    // old modification date so NSDocument offers conflict recovery on save.
+                                    guard !hasUnautosavedChanges else { return }
+
                                     try revert(toContentsOf: intent.url, ofType: fileType)
                                 } catch {
                                     presentErrorAsSheet(error)
