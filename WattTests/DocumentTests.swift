@@ -11,6 +11,52 @@ import os
 
 final class DocumentTests: XCTestCase {
     @MainActor
+    func testTypingAfterRevertUpdatesSelectionsInAllWindows() throws {
+        let url = FileManager.default.temporaryDirectory.appending(path: "\(UUID()).txt")
+        try "original contents before reverting".write(to: url, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let type = UTType.plainText.identifier
+        let doc = try Document(contentsOf: url, ofType: type)
+        defer { doc.close() }
+        guard case let .text(buffer) = doc.storage else { return XCTFail("expected text") }
+
+        let views = (0..<2).map { _ in
+            let view = TextView(frame: NSRect(x: 0, y: 0, width: 500, height: 300))
+            view.buffer = buffer
+            let window = NSWindow(contentRect: view.frame, styleMask: [.titled], backing: .buffered, defer: false)
+            window.contentView = view
+            doc.addWindowController(NSWindowController(window: window))
+            return view
+        }
+        for view in views {
+            view.selection = Selection(caretAt: buffer.endIndex, affinity: .upstream, granularity: .character)
+        }
+        try "restored text".write(to: url, atomically: true, encoding: .utf8)
+        try doc.revert(toContentsOf: url, ofType: type)
+        for view in views {
+            XCTAssertEqual(view.selectedRange(), NSRange(location: 0, length: 0))
+        }
+
+        views[0].insertText("🐢", replacementRange: NSRange(location: NSNotFound, length: 0))
+        for view in views {
+            view.layout()
+            XCTAssertEqual(view.selectedRange(), NSRange(location: 2, length: 0))
+        }
+        views[1].insertText("!", replacementRange: NSRange(location: NSNotFound, length: 0))
+        for view in views {
+            view.layout()
+            XCTAssertEqual(view.selectedRange(), NSRange(location: 3, length: 0))
+        }
+        XCTAssertEqual(String(buffer.text), "🐢!restored text")
+
+        views[0].insertText("replacement", replacementRange: NSRange(location: 0, length: buffer.utf16.count))
+        for view in views {
+            XCTAssertEqual(view.selectedRange(), NSRange(location: 11, length: 0))
+            XCTAssertNotNil(view.layoutManager.caretRect(for: view.selection.head, affinity: view.selection.affinity))
+        }
+    }
+
+    @MainActor
     func testCustomErrorSheetWaitsForActivitiesAndHoldsActivityUntilDismissed() throws {
         let doc = try Document(type: UTType.plainText.identifier)
         defer { doc.close() }
