@@ -3,5 +3,6 @@
 //
 
 #import "Utilities/SimpleProxy.h"
+#import "Extensions/NSDocument+Extensions.h"
 #import "Extensions/NSObject+Extensions.h"
 #import "Extensions/NSWindow+Private.h"

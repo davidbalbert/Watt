@@ -112,7 +112,7 @@ class WorkspaceBrowserViewController: NSViewController {
             do {
                 try workspace.loadDirectory(url: dirent.url)
             } catch {
-                self?.presentErrorAsSheet(error)
+                self?.enqueueErrorPresentation(error)
             }
             return OutlineViewSnapshot(workspace.children, children: \.children)
         }
@@ -129,7 +129,7 @@ class WorkspaceBrowserViewController: NSViewController {
                 do {
                     try await workspace.trash(filesAt: urls)
                 } catch {
-                    self?.presentErrorAsSheet(error)
+                    self?.enqueueErrorPresentation(error)
                 }
             }
         }
@@ -142,7 +142,7 @@ class WorkspaceBrowserViewController: NSViewController {
                     let targetDirectoryURL = (destination.parent ?? workspace.root).url
                     try await workspace.receive(filesFrom: filePromiseReceivers, atDestination: targetDirectoryURL)
                 } catch {
-                    self?.presentErrorAsSheet(error)
+                    self?.enqueueErrorPresentation(error)
                 }
             }
         }
@@ -162,7 +162,7 @@ class WorkspaceBrowserViewController: NSViewController {
                         try await workspace.copy(filesAt: srcURLs, intoWorkspaceAt: dstURLs)
                     }
                 } catch {
-                    self?.presentErrorAsSheet(error)
+                    self?.enqueueErrorPresentation(error)
                 }
             }
         } preview: { [weak self] url in
@@ -183,7 +183,7 @@ class WorkspaceBrowserViewController: NSViewController {
                     }
                     try await workspace.move(filesAt: oldURLs, to: newURLs)
                 } catch {
-                    self?.presentErrorAsSheet(error)
+                    self?.enqueueErrorPresentation(error)
                 }
             }
         }
@@ -198,7 +198,7 @@ class WorkspaceBrowserViewController: NSViewController {
                     }
                     try await workspace.copy(filesAt: srcURLs, intoWorkspaceAt: dstURLs)
                 } catch {
-                    self?.presentErrorAsSheet(error)
+                    self?.enqueueErrorPresentation(error)
                 }
             }
         }
@@ -359,7 +359,7 @@ class WorkspaceBrowserViewController: NSViewController {
                 updateView()
             } catch {
                 sender.stringValue = dirent.name
-                presentErrorAsSheet(error)
+                enqueueErrorPresentation(error)
             }
         }
     }
@@ -383,12 +383,12 @@ class WorkspaceBrowserViewController: NSViewController {
         let informativeText: String
         if indexes.count == 1 {
             guard let i = indexes.first, let id = outlineView.item(atRow: i) as? Dirent.ID else {
-                presentErrorAsSheet(Errors.invalidDirentID)
+                enqueueErrorPresentation(Errors.invalidDirentID)
                 return
             }
 
             guard let dirent = dataSource[id] else {
-                presentErrorAsSheet(Errors.noDirentInWorkspace(id))
+                enqueueErrorPresentation(Errors.noDirentInWorkspace(id))
                 return
             }
 
@@ -411,33 +411,49 @@ class WorkspaceBrowserViewController: NSViewController {
         alert.addButton(withTitle: String(localized: "Delete"))
         alert.addButton(withTitle: String(localized: "Cancel"))
 
+        // Capture the selected files before waiting for another document activity.
+        let ids = indexes.compactMap { outlineView.item(atRow: $0) as? Dirent.ID }
+        if ids.count < indexes.count {
+            let error = NSError(domain: NSCocoaErrorDomain, code: NSFileNoSuchFileError, userInfo: nil)
+            enqueueErrorPresentation(error)
+            return
+        }
+
+        var urls: [URL] = []
+        for id in ids {
+            guard let dirent = dataSource[id] else {
+                enqueueErrorPresentation(Errors.noDirentInWorkspace(id))
+                return
+            }
+
+            urls.append(dirent.url)
+        }
+
+        let window = view.window!
+        let document = window.windowController?.document as? NSDocument
         Task {
-            let response = await alert.beginSheetModal(for: view.window!)
+            let response: NSApplication.ModalResponse = await withCheckedContinuation { continuation in
+                if let document {
+                    document.performActivity(withSynchronousWaiting: false) { activityDone in
+                        alert.beginSheetModal(for: window) { response in
+                            activityDone()
+                            continuation.resume(returning: response)
+                        }
+                    }
+                } else {
+                    alert.beginSheetModal(for: window) { response in
+                        continuation.resume(returning: response)
+                    }
+                }
+            }
             guard response == .alertFirstButtonReturn else {
                 return
-            }
-
-            let ids = indexes.compactMap { outlineView.item(atRow: $0) as? Dirent.ID }
-            if ids.count < indexes.count {
-                let error = NSError(domain: NSCocoaErrorDomain, code: NSFileNoSuchFileError, userInfo: nil)
-                presentErrorAsSheet(error)
-                return
-            }
-
-            var urls: [URL] = []
-            for id in ids {
-                guard let dirent = dataSource[id] else {
-                    presentErrorAsSheet(Errors.noDirentInWorkspace(id))
-                    return
-                }
-
-                urls.append(dirent.url)
             }
 
             do {
                 try await workspace.trash(filesAt: urls)
             } catch {
-                presentErrorAsSheet(error)
+                enqueueErrorPresentation(error)
             }
         }   
     }
@@ -570,7 +586,7 @@ extension WorkspaceBrowserViewController: NSFilePromiseProviderDelegate {
             completionHandler(nil)
         } catch {
             Task { @MainActor in
-                self.presentErrorAsSheet(error)
+                self.enqueueErrorPresentation(error)
             }
             completionHandler(error)
         }

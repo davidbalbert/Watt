@@ -258,7 +258,12 @@ class Document: BaseDocument {
                                 } catch {
                                     fileDone()
                                     activityDone()
-                                    presentErrorAsSheet(error)
+                                    // Let a save waiting in AppKit's modal loop resume before requesting the sheet activity.
+                                    DispatchQueue.main.async { [self] in
+                                        performActivity(withSynchronousWaiting: false) { [self] activityDone in
+                                            presentErrorAsSheet(error, completion: activityDone)
+                                        }
+                                    }
                                 }
                             }
                             reloaded.signal()
@@ -285,7 +290,9 @@ class Document: BaseDocument {
             do {
                 try FileManager.default.getRelationship(&relationship, of: .trashDirectory, in: .allDomainsMask, toItemAt: newURL)
             } catch {
-                presentErrorAsSheet(error)
+                performActivity(withSynchronousWaiting: false) { [self] activityDone in
+                    presentErrorAsSheet(error, completion: activityDone)
+                }
                 return
             }
             
@@ -311,13 +318,5 @@ class Document: BaseDocument {
 
         // Closes all of the document's windows and removes the document from its document controller.
         super.close()
-    }
-
-    func presentErrorAsSheet(_ error: Error) {
-        if let windowForSheet {
-            presentError(error, modalFor: windowForSheet, delegate: nil, didPresent: nil, contextInfo: nil)
-        } else {
-            presentError(error)
-        }
     }
 }

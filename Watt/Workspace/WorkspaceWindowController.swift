@@ -72,10 +72,11 @@ class WorkspaceWindowController: WindowController {
     override func encodeRestorableState(with coder: NSCoder) {
         super.encodeRestorableState(with: coder)
 
-        coder.encode(workspaceDocument?.fileURL, forKey: DocumentController.RestorationKeys.substituteDocumentURL)
+        let workspaceURL = workspaceDocument?.synchronousFileURL
+        coder.encode(workspaceURL, forKey: DocumentController.RestorationKeys.substituteDocumentURL)
         coder.encode(selectedURLs, forKey: RestorationKeys.selectedURLs)
 
-        if let document, let documentURL = document.fileURL, documentURL != workspaceDocument?.fileURL {
+        if let documentURL = document?.synchronousFileURL, documentURL != workspaceURL {
             coder.encode(documentURL, forKey: RestorationKeys.openDocumentURL)
         }
     }
@@ -230,7 +231,7 @@ class WorkspaceWindowController: WindowController {
                 return await openDocument(doc)
             }
         } catch {
-            presentError(error, modalFor: window!, delegate: nil, didPresent: nil, contextInfo: nil)
+            workspaceViewController.enqueueErrorPresentation(error)
         }
         return false
     }

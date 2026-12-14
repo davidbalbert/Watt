@@ -19,6 +19,16 @@ class BaseDocument: NSDocument {
         super.init()
     }
 
+    // The caller owns the activity. Completion runs after presentation finishes.
+    func presentErrorAsSheet(_ error: Error, completion: @escaping () -> Void) {
+        if let windowForSheet {
+            presentError(error, modalFor: windowForSheet) { _ in completion() }
+        } else {
+            presentError(error)
+            completion()
+        }
+    }
+
     override func close() {
         Logger.documentLog.debug("\(self.className).close")
         super.close()
