@@ -228,6 +228,12 @@ class WorkspaceWindowController: WindowController {
             return false
         }
 
+        // Another transition may have replaced the focused controller while we awaited permission.
+        // Abort this transition so its caller doesn't replace the newly opened document either.
+        guard self.focusedDocumentViewController === focusedDocumentViewController else {
+            return false
+        }
+
         document.removeDocumentViewController(focusedDocumentViewController)
         closeDocumentViewController(focusedDocumentViewController)
         closeDocumentIfNecessary(document)
