@@ -18,6 +18,78 @@ class Document: BaseDocument {
     var storage: DocumentStorage?
     var documentViewControllers: [DocumentViewController] = []
 
+    // Autosaving clears NSDocument's public dirty flags, but not changes since
+    // explicit Save. A generation distinguishes a new edit after undoing past Save
+    // from a redo back to that Save's baseline.
+    private var explicitChangeGeneration = 0
+    private var explicitChangeCount = 0
+    var hasChangesSinceExplicitSave: Bool {
+        explicitChangeGeneration != 0 || explicitChangeCount != 0
+    }
+
+    private final class ChangeCountToken: NSObject {
+        let appKitToken: Any
+        let generation: Int
+        let count: Int
+
+        init(_ appKitToken: Any, generation: Int, count: Int) {
+            self.appKitToken = appKitToken
+            self.generation = generation
+            self.count = count
+        }
+    }
+
+    private struct ExternalChange {
+        let text: Rope
+        let needsNotice: Bool
+        var backupError: Error?
+        var externalBackupError: Error?
+    }
+
+    private var isReloadingExternalChange = false
+    private var externalChange: ExternalChange?
+    private var backupBeforeWriting: (text: Rope, error: Error?)?
+
+    override func updateChangeCount(_ change: NSDocument.ChangeType) {
+        switch NSDocument.ChangeType(rawValue: change.rawValue & ~NSDocument.ChangeType.changeDiscardable.rawValue) {
+        case .changeDone:
+            if explicitChangeCount < 0 { explicitChangeGeneration += 1 }
+            explicitChangeCount += 1
+        case .changeRedone:
+            explicitChangeCount += 1
+        case .changeUndone:
+            explicitChangeCount -= 1
+        case .changeCleared:
+            explicitChangeGeneration = 0
+            explicitChangeCount = 0
+        default:
+            break
+        }
+        super.updateChangeCount(change)
+    }
+
+    override func changeCountToken(for saveOperation: NSDocument.SaveOperationType) -> Any {
+        ChangeCountToken(super.changeCountToken(for: saveOperation),
+                         generation: explicitChangeGeneration, count: explicitChangeCount)
+    }
+
+    override func updateChangeCount(withToken changeCountToken: Any, for saveOperation: NSDocument.SaveOperationType) {
+        let token = changeCountToken as! ChangeCountToken
+        if saveOperation == .saveOperation || saveOperation == .saveAsOperation {
+            explicitChangeGeneration -= token.generation
+            explicitChangeCount -= token.count
+        }
+        super.updateChangeCount(withToken: token.appKitToken, for: saveOperation)
+    }
+
+    override var windowForSheet: NSWindow? {
+        // AppKit returns the first window controller's window, even when another
+        // window of this document is key or was brought to the front more recently.
+        NSApp.orderedWindows.first { window in
+            windowControllers.contains { $0.window === window }
+        } ?? super.windowForSheet
+    }
+
     override class func canConcurrentlyReadDocuments(ofType typeName: String) -> Bool {
         true
     }
@@ -77,6 +149,21 @@ class Document: BaseDocument {
             case let (.text(buffer), true):
                 var encoding: String.Encoding = .utf8
                 let string = try String(contentsOf: url, usedEncoding: &encoding)
+                if isReloadingExternalChange {
+                    var change = ExternalChange(text: buffer.text, needsNotice: hasChangesSinceExplicitSave)
+                    if buffer.text != Rope(string) {
+                        if let backupBeforeWriting, backupBeforeWriting.text == buffer.text {
+                            change.backupError = backupBeforeWriting.error
+                        } else {
+                            do { try preserveVersion(of: buffer.text, at: url) }
+                            catch { change.backupError = error }
+                        }
+                        do { try preserveVersion(of: Rope(string), at: url) }
+                        catch { change.externalBackupError = error }
+                    }
+                    externalChange = change
+                    backupBeforeWriting = nil
+                }
                 buffer.replaceContents(with: string, language: type.language ?? .plainText)
             case (.text, false):
                 assertionFailure("Switching from text to generic isn't supported yet")
@@ -216,7 +303,47 @@ class Document: BaseDocument {
         continuation.resume(returning: shouldClose)
     }
 
+    override nonisolated func relinquishPresentedItem(toWriter writer: @escaping @Sendable ((@Sendable () -> Void)?) -> Void) {
+        // Own the write relinquishment so both coordinated and uncoordinated writes
+        // use the reload below, rather than AppKit's separate preserving-first revert.
+        // File access, not an activity, must wait for the writer: a sheet must never
+        // prevent another process from accessing the file.
+        performAsynchronousFileAccess { [self] fileDone in
+            // AppKit permits completing file access from the writer's thread.
+            nonisolated(unsafe) let fileDone = fileDone
+            continueAsynchronousWorkOnMainThread { [self] in
+                MainActor.assumeIsolated {
+                    if let fileURL, case let .text(buffer) = storage {
+                        var error: Error?
+                        do { try preserveVersion(of: buffer.text, at: fileURL) }
+                        catch let backupError { error = backupError }
+                        // Preserve even an autosaved buffer before the writer runs.
+                        // Its text can no longer be recovered from disk afterward.
+                        backupBeforeWriting = (buffer.text, error)
+                    }
+                    writer { fileDone() }
+                }
+            }
+        }
+    }
+
+    func preserveVersion(of text: Rope, at url: URL) throws {
+        let directory = NSFileVersion.temporaryDirectoryURLForNewVersionOfItem(at: url)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let contents = directory.appendingPathComponent(url.lastPathComponent)
+        do {
+            try Data(text).write(to: contents, options: .atomic)
+            try NSFileVersion.addOfItem(at: url, withContentsOf: contents, options: .byMoving)
+        } catch {
+            Logger(type: Document.self).error("Couldn't preserve document version: \(String(reflecting: error as NSError), privacy: .private)")
+            throw error
+        }
+    }
+
     override nonisolated func presentedItemDidChange() {
+        // Keep AppKit's metadata refresh. All content reloads use the same path.
+        super.presentedItemDidChange()
+
         Task { @MainActor in
             // performActivity(withSynchronousWaiting:using:) and performAsynchronousFileAccess(_:) make the reload
             // wait for the document's other activities and file accesses, like an async save.
@@ -233,9 +360,31 @@ class Document: BaseDocument {
                     nonisolated(unsafe) let fileDone = fileDone
                     nonisolated(unsafe) let activityDone = activityDone
 
+                    // Release the reload before requesting a separate sheet activity.
+                    // Deferring that request lets a synchronous save waiting in AppKit resume.
+                    let finish: @MainActor (Error?) -> Void = { [self] error in
+                        let change = externalChange
+                        externalChange = nil
+                        fileDone()
+                        activityDone()
+                        if let error {
+                            DispatchQueue.main.async { [self] in
+                                presentErrorAsSheet(error)
+                            }
+                        } else if let change, change.needsNotice {
+                            DispatchQueue.main.async { [self] in
+                                performActivity(withSynchronousWaiting: false) { [self] noticeDone in
+                                    presentExternalChangeNotice(change, activityCompletionHandler: noticeDone)
+                                }
+                            }
+                        }
+                    }
+
                     // A save can block the main thread until this activity ends.
                     // continueAsynchronousWorkOnMainThread can run the reload even then.
-                    let intent = NSFileAccessIntent.readingIntent(with: fileURL, options: .withoutChanges)
+                    // Adding both versions needs write access, even though the
+                    // document's file itself is only read.
+                    let intent = NSFileAccessIntent.writingIntent(with: fileURL, options: [])
                     NSFileCoordinator(filePresenter: self).coordinate(with: [intent], queue: OperationQueue()) { [self] error in
                         let reloaded = DispatchSemaphore(value: 0)
                         continueAsynchronousWorkOnMainThread { [self] in
@@ -250,18 +399,14 @@ class Document: BaseDocument {
                                     url.removeCachedResourceValue(forKey: .contentModificationDateKey)
                                     if let date = try url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
                                        let fileModificationDate, date != fileModificationDate {
+                                        isReloadingExternalChange = true
+                                        defer { isReloadingExternalChange = false }
                                         try revert(toContentsOf: url, ofType: fileType)
                                     }
 
-                                    fileDone()
-                                    activityDone()
+                                    finish(nil)
                                 } catch {
-                                    fileDone()
-                                    activityDone()
-                                    // Let a save waiting in AppKit's modal loop resume before requesting the sheet activity.
-                                    DispatchQueue.main.async { [self] in
-                                        presentErrorAsSheet(error)
-                                    }
+                                    finish(error)
                                 }
                             }
                             reloaded.signal()
@@ -273,6 +418,64 @@ class Document: BaseDocument {
                 }
             }
         }
+    }
+
+    private func presentExternalChangeNotice(_ change: ExternalChange, activityCompletionHandler: @escaping () -> Void) {
+        let alert = NSAlert()
+        alert.messageText = "“\(displayName ?? "Untitled")” was changed by another application."
+        alert.informativeText = ""
+        // NSAlert orders buttons by priority: right to left horizontally, or top
+        // to bottom vertically. AppKit chooses the arrangement.
+        alert.addButton(withTitle: "OK")
+        alert.addButton(withTitle: "Restore My Changes")
+        if let error = change.backupError {
+            alert.alertStyle = .critical
+            alert.informativeText = "Your changes couldn’t be backed up to disk."
+            if let error = error as? CocoaError, error.code == .fileWriteOutOfSpace {
+                alert.informativeText += "\n\n\(error.localizedDescription)"
+            }
+            alert.informativeText += "\n\nYou can still restore your changes now."
+        } else if let error = change.externalBackupError {
+            alert.alertStyle = .critical
+            alert.informativeText = "The other application’s changes couldn’t be backed up to disk."
+            if let error = error as? CocoaError, error.code == .fileWriteOutOfSpace {
+                alert.informativeText += "\n\n\(error.localizedDescription)"
+            }
+        } else {
+            alert.addButton(withTitle: "Show Versions…")
+        }
+
+        let complete: (NSApplication.ModalResponse) -> Void = { [self] response in
+            switch response {
+            case .alertSecondButtonReturn:
+                restoreExternalChanges(change.text)
+                activityCompletionHandler()
+            case .alertThirdButtonReturn:
+                // The Versions browser starts its own activity. Start it only after
+                // the notice's activity ends, so its synchronous wait cannot deadlock.
+                activityCompletionHandler()
+                DispatchQueue.main.async { self.browseVersions(nil) }
+            default:
+                activityCompletionHandler()
+            }
+        }
+        if let windowForSheet {
+            alert.beginSheetModal(for: windowForSheet, completionHandler: complete)
+        } else {
+            complete(alert.runModal())
+        }
+    }
+
+    private func restoreExternalChanges(_ text: Rope) {
+        guard case let .text(buffer) = storage else { return }
+        let previous = buffer.text
+        undoManager?.beginUndoGrouping()
+        buffer.replaceSubrange(buffer.documentRange, with: String(text))
+        undoManager?.registerUndo(withTarget: self) { document in
+            document.restoreExternalChanges(previous)
+        }
+        undoManager?.setActionName("Restore My Changes")
+        undoManager?.endUndoGrouping()
     }
 
     override nonisolated func accommodatePresentedItemDeletion() async throws {
