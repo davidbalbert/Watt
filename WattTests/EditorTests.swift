@@ -396,7 +396,8 @@ final class EditorTests: XCTestCase {
     func testAppearanceSettingsUpdateSharedViewsAndNewViewsWithoutEditingDocuments() async throws {
         let defaults = UserDefaults.standard
         let keys = [UserDefaults.Keys.editorFontFamily, UserDefaults.Keys.editorFontSize,
-                    UserDefaults.Keys.appearanceMode, UserDefaults.Keys.editorTheme]
+                    UserDefaults.Keys.appearanceMode, UserDefaults.Keys.editorTheme,
+                    UserDefaults.Keys.insertionPointStyle]
         let previous = keys.map { defaults.object(forKey: $0) }
         let previousAppearance = NSApp.appearance
         defer {
@@ -405,6 +406,7 @@ final class EditorTests: XCTestCase {
         }
         defaults.appearanceMode = .system
         defaults.editorTheme = .default
+        defaults.insertionPointStyle = .system
         let document = try document()
         defer { document.close() }
         let first = document.makeDocumentViewController()
@@ -423,6 +425,8 @@ final class EditorTests: XCTestCase {
         let dark = try Theme(name: "Default (Dark)", withExtension: "xccolortheme")
         XCTAssertEqual(firstText.backgroundColor, light.backgroundColor)
         XCTAssertEqual(secondText.backgroundColor, dark.backgroundColor)
+        XCTAssertEqual(firstText.insertionPointStyle, .system)
+        XCTAssertEqual(secondText.insertionPointStyle, .system)
 
         // Switching appearance must reload the palette even though the family
         // remains Default. Switch both ways to catch stale theme caches.
@@ -433,6 +437,7 @@ final class EditorTests: XCTestCase {
 
         defaults.editorFontFamily = "Menlo"
         defaults.editorFontSize = 17.5
+        defaults.insertionPointStyle = .watt
         firstText.appearance = nil
         secondText.appearance = nil
         defaults.appearanceMode = .dark
@@ -442,6 +447,7 @@ final class EditorTests: XCTestCase {
             XCTAssertEqual(textView.font.familyName, "Menlo")
             XCTAssertEqual(textView.font.pointSize, 17.5)
             XCTAssertEqual(textView.backgroundColor, dark.backgroundColor)
+            XCTAssertEqual(textView.insertionPointStyle, .watt)
         }
         XCTAssertTrue(firstText.buffer === secondText.buffer)
         XCTAssertFalse(document.isDocumentEdited)
@@ -450,18 +456,55 @@ final class EditorTests: XCTestCase {
         XCTAssertEqual(thirdText.font.familyName, "Menlo")
         XCTAssertEqual(thirdText.font.pointSize, 17.5)
         XCTAssertEqual(thirdText.backgroundColor, dark.backgroundColor)
+        XCTAssertEqual(thirdText.insertionPointStyle, .watt)
         views.addArrangedSubview(third.view)
+        defaults.insertionPointStyle = .system
         defaults.appearanceMode = .light
         NSApp.appearance = defaults.appearanceMode.appearance
         await Task.yield()
         XCTAssertEqual(firstText.backgroundColor, light.backgroundColor)
         XCTAssertEqual(secondText.backgroundColor, light.backgroundColor)
         XCTAssertEqual(thirdText.backgroundColor, light.backgroundColor)
+        for textView in [firstText, secondText, thirdText] {
+            XCTAssertEqual(textView.insertionPointStyle, .system)
+        }
         XCTAssertEqual(defaults.editorTheme, .default)
         XCTAssertFalse(document.isDocumentEdited)
         defaults.appearanceMode = .system
         NSApp.appearance = defaults.appearanceMode.appearance
         XCTAssertNil(NSApp.appearance)
+    }
+
+    func testCompositionUsesInsertionPointStyleWithoutStylingCommittedText() throws {
+        let textView = TextView(frame: NSRect(x: 0, y: 0, width: 600, height: 300))
+        textView.buffer.replaceContents(with: "Original text", language: .plainText)
+        textView.moveToEndOfDocument(nil)
+        textView.setMarkedText("かな", selectedRange: NSRange(location: 2, length: 0), replacementRange: .notFound)
+        var marked = try XCTUnwrap(textView.attributedSubstring(forProposedRange: textView.markedRange(), actualRange: nil))
+        XCTAssertEqual(marked.attribute(.underlineStyle, at: 0, effectiveRange: nil) as? Int, NSUnderlineStyle.thick.rawValue)
+        XCTAssertEqual(marked.attribute(.underlineColor, at: 0, effectiveRange: nil) as? NSColor, .textInsertionPointColor)
+        // Explicit input-method styling still wins over our default style.
+        let supplied = NSAttributedString(string: "かな", attributes: [.underlineStyle: NSUnderlineStyle.double.rawValue, .underlineColor: NSColor.systemRed])
+        textView.setMarkedText(supplied, selectedRange: NSRange(location: 2, length: 0), replacementRange: .notFound)
+        marked = try XCTUnwrap(textView.attributedSubstring(forProposedRange: textView.markedRange(), actualRange: nil))
+        XCTAssertEqual(marked.attribute(.underlineStyle, at: 0, effectiveRange: nil) as? Int, NSUnderlineStyle.double.rawValue)
+        XCTAssertEqual(marked.attribute(.underlineColor, at: 0, effectiveRange: nil) as? NSColor, .systemRed)
+
+        textView.insertText("é", replacementRange: .notFound)
+        textView.insertText("x", replacementRange: .notFound)
+        let committedRange = NSRange(location: textView.selectedRange().location - 2, length: 2)
+        let committed = try XCTUnwrap(textView.attributedSubstring(forProposedRange: committedRange, actualRange: nil))
+        XCTAssertEqual(committed.string, "éx")
+        XCTAssertNil(committed.attribute(.underlineStyle, at: 0, effectiveRange: nil))
+        XCTAssertNil(committed.attribute(.underlineColor, at: 1, effectiveRange: nil))
+
+        textView.insertionPointStyle = .watt
+        textView.setMarkedText("か", selectedRange: NSRange(location: 1, length: 0), replacementRange: .notFound)
+        marked = try XCTUnwrap(textView.attributedSubstring(forProposedRange: textView.markedRange(), actualRange: nil))
+        XCTAssertEqual(marked.attribute(.backgroundColor, at: 0, effectiveRange: nil) as? NSColor,
+                       textView.theme.markedTextAttributes.backgroundColor)
+        XCTAssertEqual(marked.attribute(.underlineColor, at: 0, effectiveRange: nil) as? NSColor,
+                       textView.theme.markedTextAttributes.underlineColor)
     }
 
     func testRecoveryAutosavesKeepSameNamedAndUntitledDocumentsSeparate() async throws {

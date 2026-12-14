@@ -69,8 +69,44 @@ extension TextView {
     }
 
     @objc func viewDidScroll(_ notification: Notification) {
+        // Bounds also change during programmatic scrolling, outside live-scroll notifications.
+        beginTextInputGeometryChange()
         needsTextLayout = true
         needsSelectionLayout = true
         needsInsertionPointLayout = true
+        endTextInputGeometryChange()
+    }
+
+    @objc func willStartLiveScroll(_ notification: Notification) {
+        beginTextInputGeometryChange()
+    }
+
+    @objc func didEndLiveScroll(_ notification: Notification) {
+        endTextInputGeometryChange()
+    }
+
+    override func viewWillStartLiveResize() {
+        beginTextInputGeometryChange()
+        super.viewWillStartLiveResize()
+    }
+
+    override func viewDidEndLiveResize() {
+        super.viewDidEndLiveResize()
+        endTextInputGeometryChange()
+    }
+
+    func beginTextInputGeometryChange() {
+        if textInputGeometryChangeDepth == 0 {
+            inputContext?.textInputClientWillStartScrollingOrZooming()
+        }
+        textInputGeometryChangeDepth += 1
+    }
+
+    func endTextInputGeometryChange() {
+        inputContext?.invalidateCharacterCoordinates()
+        textInputGeometryChangeDepth -= 1
+        if textInputGeometryChangeDepth == 0 {
+            inputContext?.textInputClientDidEndScrollingOrZooming()
+        }
     }
 }

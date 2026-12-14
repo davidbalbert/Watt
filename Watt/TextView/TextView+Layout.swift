@@ -33,6 +33,10 @@ extension TextView {
             layer.addSublayer(insertionPointLayer)
         }
 
+        if systemInsertionIndicator.superview == nil {
+            addSubview(systemInsertionIndicator)
+        }
+
         // Selection and insertion point layout require up to date text layout,
         // so this must be first.
         if needsTextLayout {
@@ -340,6 +344,22 @@ extension TextView {
         }
 
         insertionPointLayer.sublayers = nil
+
+        if insertionPointStyle == .system {
+            var caretRect: CGRect?
+            layoutManager.layoutInsertionPoints { rect in
+                caretRect = convertFromTextContainer(rect)
+            }
+            if let caretRect {
+                if systemInsertionIndicator.frame != caretRect {
+                    systemInsertionIndicator.frame = caretRect
+                }
+                systemInsertionIndicator.displayMode = shouldDrawInsertionPoint ? .automatic : .hidden
+            } else {
+                systemInsertionIndicator.displayMode = .hidden
+            }
+            return
+        }
 
         layoutManager.layoutInsertionPoints { rect in
             let l = insertionPointLayerCache[rect] ?? makeLayer(forInsertionPointRect: rect)

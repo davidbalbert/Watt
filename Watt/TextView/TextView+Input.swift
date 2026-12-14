@@ -50,6 +50,11 @@ extension TextView: @MainActor NSTextInputClient {
             return
         }
 
+        // Selection updates during composition must not turn temporary marked-text
+        // styling into the attributes used to commit it or start the next composition.
+        let attributes = typingAttributes
+        defer { typingAttributes = attributes }
+
         let attrRope: AttributedRope
         if let attrStr = string as? NSAttributedString {
             attrRope = AttributedRope(attrStr, merging: typingAttributes)
@@ -125,6 +130,23 @@ extension TextView: @MainActor NSTextInputClient {
         // NSTextInputReplacementRangeAttributeName, which are private.
         return [.font, .underlineStyle, .foregroundColor, .backgroundColor, .underlineColor, .markedClauseSegment, .languageIdentifier, .glyphInfo, .textAlternatives, .attachment]
 
+    }
+
+    var documentVisibleRect: NSRect {
+        window?.convertToScreen(convert(clampToTextContainer(visibleRect), to: nil)) ?? .zero
+    }
+
+    var unionRectInVisibleSelectedRange: NSRect {
+        var rect = CGRect.null
+        if selection.isCaret {
+            if let caretRect = layoutManager.caretRect(for: selection.head, affinity: selection.affinity) {
+                rect = caretRect
+            }
+        } else {
+            layoutManager.layoutSelections { rect = rect.union($0) }
+        }
+        guard !rect.isNull else { return .zero }
+        return window?.convertToScreen(convert(convertFromTextContainer(rect), to: nil)) ?? .zero
     }
 
     func firstRect(forCharacterRange range: NSRange, actualRange: NSRangePointer?) -> NSRect {

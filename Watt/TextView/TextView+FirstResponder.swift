@@ -16,24 +16,25 @@ extension TextView {
         true
     }
 
-    var isFirstResponder: Bool {
-        window?.firstResponder == self
-    }
-
     var windowIsKey: Bool {
         window?.isKeyWindow ?? false
     }
 
     override func becomeFirstResponder() -> Bool {
+        guard super.becomeFirstResponder() else { return false }
+        isFirstResponder = true
         setSelectionNeedsDisplay()
+        needsInsertionPointLayout = true
         updateInsertionPointTimer()
-        return super.becomeFirstResponder()
+        return true
     }
 
     override func resignFirstResponder() -> Bool {
+        guard super.resignFirstResponder() else { return false }
+        isFirstResponder = false
         setSelectionNeedsDisplay()
         updateInsertionPointTimer()
-        return super.resignFirstResponder()
+        return true
     }
 
     @objc func windowDidBecomeKey(_ notification: Notification) {
