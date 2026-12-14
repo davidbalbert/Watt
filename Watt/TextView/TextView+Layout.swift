@@ -200,16 +200,30 @@ extension TextView: @MainActor LayoutManagerDelegate {
         updateFrameHeightIfNeeded()
     }
 
-    // TODO: once we're showing the same Buffer in more than one TextView, editing the text in one TextView
-    // will cause the selection indexes in the other TextViews to become invalid, and trigger a precondition
-    // failure on the next render.
-    //
-    // Really what we want to do is update all selections here in a reasonable way (e.g. delete them if the
-    // selected text has been deleted), and then in the TextView that caused the edit, reset the selections
-    // again to be what they should be after the edit.
-    //
-    // KeyBindingResponder should probably be responsible for this.
     func layoutManager(_ layoutManager: LayoutManager, buffer: Buffer, contentsDidChangeFrom old: Rope, to new: Rope, withDelta delta: BTreeDelta<Rope>) {
+        // Rebase every view's selection, including views that didn't cause the edit.
+        // Deleted positions collapse to the end of the replacement.
+        func index(afterEditing index: Buffer.Index) -> Buffer.Index {
+            var offset = 0
+            for element in delta.elements {
+                switch element {
+                case let .copy(start, end):
+                    if index.position < end {
+                        let position = offset + max(0, index.position - start)
+                        return new.index(roundingDown: new.utf8.index(at: position))
+                    }
+                    offset += end - start
+                case let .insert(node):
+                    offset += node.count
+                }
+            }
+            return new.endIndex
+        }
+
+        let range = index(afterEditing: selection.lowerBound)..<index(afterEditing: selection.upperBound)
+        let markedRange = selection.markedRange.map { index(afterEditing: $0.lowerBound)..<index(afterEditing: $0.upperBound) }
+        let affinity: Affinity = range.isEmpty && range.lowerBound == new.endIndex ? .upstream : selection.affinity
+        selection = Selection(range: range, affinity: affinity, granularity: selection.granularity, xOffset: nil, markedRange: markedRange)
         lineNumberView.lineCount = new.lines.count
     }
 
