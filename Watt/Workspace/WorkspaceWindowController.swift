@@ -27,6 +27,17 @@ class WorkspaceWindowController: WindowController {
     var closeTarget: AnyObject?
     var closeAction: Selector?
 
+    // While a file is open, the system title shows the file, and this shows the
+    // workspace folder in front of it.
+    private var folderProxyView: FolderProxyView?
+    private var folderURLObservation: NSKeyValueObservation?
+
+    override var document: AnyObject? {
+        didSet {
+            updateFolderProxy()
+        }
+    }
+
     var documentPaneViewController: DocumentPaneViewController {
         workspaceViewController.documentPaneViewController
     }
@@ -133,6 +144,35 @@ class WorkspaceWindowController: WindowController {
         closeAction = closeButton?.action
         closeButton?.target = self
         closeButton?.action = #selector(closeWindow(_:))
+
+        folderURLObservation = workspaceDocument?.observe(\.fileURL) { [weak self] _, _ in
+            // KVO runs synchronously on the setter's thread. NSDocument marshals
+            // its fileURL changes, including file-presenter moves, to the main thread.
+            MainActor.assumeIsolated {
+                self?.updateFolderProxy()
+            }
+        }
+        updateFolderProxy()
+    }
+
+    private func updateFolderProxy() {
+        // Reading window can load it, so check isWindowLoaded first.
+        guard isWindowLoaded, let window = window as? Window else {
+            return
+        }
+
+        guard let workspaceDocument, let folderURL = workspaceDocument.fileURL,
+              document != nil, document !== workspaceDocument else {
+            window.titlePrefixView = nil
+            return
+        }
+
+        if let folderProxyView {
+            folderProxyView.url = folderURL
+        } else {
+            folderProxyView = FolderProxyView(url: folderURL)
+        }
+        window.titlePrefixView = folderProxyView
     }
 
     @IBAction func closeWindow(_ sender: Any?) {

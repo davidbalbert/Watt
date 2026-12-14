@@ -9,6 +9,39 @@ import Cocoa
 import os
 
 class Window: NSWindow {
+    // A view shown in the title bar directly in front of the document's proxy icon and
+    // title. Workspace windows use it for the folder in "📁 Watt / 📄 main.swift".
+    //
+    // AppKit has no API for this, so it uses private API: see TitlePrefixFrame.m.
+    @objc var titlePrefixView: NSView? {
+        didSet {
+            if oldValue !== titlePrefixView {
+                oldValue?.removeFromSuperview()
+            }
+
+            guard let frameView = contentView?.superview else {
+                return
+            }
+            if titlePrefixView != nil {
+                guard let prefixFrameClass = NSClassFromString("TitlePrefixFrame"), frameView.isKind(of: prefixFrameClass) else {
+                    titlePrefixView = nil
+                    return
+                }
+            }
+            let titlePositionChanged = NSSelectorFromString("windowTitlePositionChanged")
+            // Borderless windows use NSNextStepFrame, which has no title-position method.
+            if frameView.responds(to: titlePositionChanged) {
+                frameView.perform(titlePositionChanged)
+            }
+            frameView.needsLayout = true
+        }
+    }
+
+    override class func frameViewClass(for styleMask: NSWindow.StyleMask) -> AnyClass {
+        let frameClass: AnyClass = super.frameViewClass(for: styleMask)
+        return TitlePrefixFrameClass(frameClass) ?? frameClass
+    }
+
     override func performClose(_ sender: Any?) {
         Logger.documentLog.debug("Window.performClose")
         super.performClose(sender)
