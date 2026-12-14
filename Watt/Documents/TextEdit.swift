@@ -2,9 +2,15 @@ import Cocoa
 
 // Rope indexes belong to one revision. Store UTF-8 offsets for replay instead.
 struct SavedSelection {
+    struct ViewSelection {
+        weak var view: TextView?
+        let selection: SavedSelection
+    }
+
     let range: Range<Int>
     let affinity: Affinity
     let granularity: Granularity
+    var perView: [ViewSelection] = []
 
     init(_ selection: Selection) {
         range = Range(unvalidatedRange: selection.range)
@@ -58,8 +64,8 @@ final class TextEdit {
 }
 
 extension Document {
-    func record(_ edit: TextEdit) {
-        guard let undoManager, undoManager.isUndoRegistrationEnabled else { return }
+    func record(_ edit: TextEdit, in manager: UndoManager? = nil) {
+        guard let undoManager = manager ?? undoManager, undoManager.isUndoRegistrationEnabled else { return }
         if let run = typingRun, run.appendIfContiguous(edit) {
             if run.range.isEmpty && run.removed.isEmpty {
                 undoManager.removeAllActions(withTarget: run)
@@ -74,16 +80,16 @@ extension Document {
         let byEvent = undoManager.groupsByEvent
         undoManager.groupsByEvent = false
         undoManager.beginUndoGrouping()
-        registerUndo(edit)
+        registerUndo(edit, in: undoManager)
         undoManager.endUndoGrouping()
         undoManager.groupsByEvent = byEvent
     }
 
-    private func registerUndo(_ edit: TextEdit) {
+    private func registerUndo(_ edit: TextEdit, in manager: UndoManager) {
         // Capture the edit strongly (UndoManager's target is weak) so a fully
         // erased run can be removed without touching earlier document edits.
-        undoManager?.registerUndo(withTarget: edit) { [weak self] _ in
-            guard let self, case .text(let buffer) = storage else { return }
+        manager.registerUndo(withTarget: edit) { [weak self] _ in
+            guard let self, let undoManager, case .text(let buffer) = storage else { return }
             if let view = activeTextView, view.composition != nil {
                 view.cancelComposition()
                 view.inputContext?.discardMarkedText()
@@ -94,11 +100,14 @@ extension Document {
             buffer.replaceSubrange(range, with: edit.removed)
             let end = edit.range.lowerBound + edit.removed.text.utf8.count
             registerUndo(TextEdit(range: edit.range.lowerBound..<end, removed: inserted,
-                                  before: edit.after, after: edit.before))
-            if let view = activeTextView {
+                                  before: edit.after, after: edit.before), in: undoManager)
+            if let view = activeTextView, !edit.before.perView.contains(where: { $0.view === view }) {
                 view.selection = edit.before.restored(in: buffer)
-                view.scrollSelectionToVisible()
             }
+            for saved in edit.before.perView {
+                saved.view?.selection = saved.selection.restored(in: buffer)
+            }
+            activeTextView?.scrollSelectionToVisible()
         }
     }
 }
