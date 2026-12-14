@@ -33,6 +33,10 @@ extension TextView {
             layer.addSublayer(insertionPointLayer)
         }
 
+        if systemInsertionIndicator.superview == nil {
+            addSubview(systemInsertionIndicator)
+        }
+
         // Selection and insertion point layout require up to date text layout,
         // so this must be first.
         if needsTextLayout {
@@ -158,16 +162,8 @@ extension TextView: @MainActor LayoutManagerDelegate {
     }
 
     func layoutManager(_ layoutManager: LayoutManager, attributedSubropeFor attrSubrope: consuming AttributedSubrope) -> AttributedSubrope {
-        // Typing and undo can leave old editor styles in the buffer. Only the
-        // input method's marked text should override the current view's styles.
-        let bounds = attrSubrope.bounds
-        if let marked = selection.markedRange?.clamped(to: bounds), !marked.isEmpty {
-            attrSubrope.base[bounds.lowerBound..<marked.lowerBound].mergeAttributes(defaultAttributes)
-            attrSubrope.base[marked].mergeAttributes(defaultAttributes, mergePolicy: .keepCurrent)
-            attrSubrope.base[marked.upperBound..<bounds.upperBound].mergeAttributes(defaultAttributes)
-        } else {
-            attrSubrope.mergeAttributes(defaultAttributes)
-        }
+        // Typing and undo can leave old editor styles in the buffer.
+        attrSubrope.mergeAttributes(defaultAttributes)
 
         attrSubrope.transformAttributes(\.token) { attr in
             var attributes = theme[attr.value!.type] ?? AttributedRope.Attributes()
@@ -191,6 +187,19 @@ extension TextView: @MainActor LayoutManagerDelegate {
             }
 
             return attr.replace(with: attributes)
+        }
+
+        if let marked = selection.markedRange, marked.overlaps(attrSubrope.bounds) {
+            let visible = marked.clamped(to: attrSubrope.bounds)
+            attrSubrope.base[visible].mergeAttributes(markedTextAttributes)
+            // Another pane can edit the marked range before the input method updates it.
+            if let markedText, markedText.text.utf8.elementsEqual(buffer.text[marked].utf8) {
+                for run in markedText.runs {
+                    let bytes = run.span.range.offset(by: marked.lowerBound.position)
+                    let range = Range(bytes, in: buffer.text).clamped(to: visible)
+                    attrSubrope.base[range].mergeAttributes(run.attributes)
+                }
+            }
         }
 
         return attrSubrope
@@ -371,6 +380,22 @@ extension TextView {
         }
 
         insertionPointLayer.sublayers = nil
+
+        if insertionPointStyle == .system {
+            var caretRect: CGRect?
+            layoutManager.layoutInsertionPoints { rect in
+                caretRect = convertFromTextContainer(rect)
+            }
+            if let caretRect {
+                if systemInsertionIndicator.frame != caretRect {
+                    systemInsertionIndicator.frame = caretRect
+                }
+                systemInsertionIndicator.displayMode = shouldDrawInsertionPoint ? .automatic : .hidden
+            } else {
+                systemInsertionIndicator.displayMode = .hidden
+            }
+            return
+        }
 
         layoutManager.layoutInsertionPoints { rect in
             let l = insertionPointLayerCache[rect] ?? makeLayer(forInsertionPointRect: rect)

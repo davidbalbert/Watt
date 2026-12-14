@@ -58,6 +58,20 @@ extension TextView {
 
     func updateInsertionPointTimer() {
         insertionPointTimer?.invalidate()
+        insertionPointTimer = nil
+
+        if insertionPointStyle == .system {
+            insertionPointLayer.isHidden = true
+            // Only layout knows whether the caret has a frame in the viewport.
+            if shouldDrawInsertionPoint && selection.isCaret {
+                needsInsertionPointLayout = true
+            } else {
+                systemInsertionIndicator.displayMode = .hidden
+            }
+            return
+        }
+
+        systemInsertionIndicator.displayMode = .hidden
 
         guard shouldDrawInsertionPoint else {
             insertionPointLayer.isHidden = true
