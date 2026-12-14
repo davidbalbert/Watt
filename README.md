@@ -58,7 +58,15 @@ See [this YouTube playlist](https://www.youtube.com/playlist?list=PLlwwvfE7L-7mS
 
 ### Autosaving
 
-The `autosaveMode` user default controls saving. AppKit schedules automatic and recovery saves with a 5-second delay; the exact timing is system-controlled.
+Choose a saving policy in **Watt → Settings… → General** (⌘,). Changes apply to open documents without restarting:
+
+- **Automatically save files** writes edits to the original files. Turning it on also saves outstanding edits in existing named files.
+- **Save manually**, with **Save recovery copies** checked, preserves unsaved edits separately for crash recovery. The original files change only when you save.
+- **Save manually**, with recovery copies unchecked, disables automatic saving. Existing recovery copies remain until you save or discard the document.
+
+Untitled documents never require a name merely because you change saving policy. AppKit schedules automatic and recovery saves with a 5-second delay; the exact timing is system-controlled.
+
+The underlying `autosaveMode` user default remains available for launch configuration:
 
 | Value | Behavior | Dirty dots and dimmed proxy icons |
 | --- | --- | --- |
@@ -69,6 +77,12 @@ The `autosaveMode` user default controls saving. AppKit schedules automatic and 
 Recovery copies for named files use the original file's stem, a UUID, and the autosave file extension. Watt puts them in its Application Support folder (`~/Library/Application Support/is.dave.Watt/Autosaves` outside a sandbox), so Git and build tools don't see extra files in your project. AppKit still chooses where to autosave untitled documents, reopens recovery copies after a crash, and removes them when you save or discard changes.
 
 The macOS “Ask to keep changes when closing documents” setting still controls AppKit's close-time confirmation for autosave-in-place documents; it does not stop automatic writes during editing.
+
+### Appearance
+
+**Settings… → Appearance** controls the editor font family and size and the theme for all open tabs and splits. Changes apply immediately and persist across launches. Choose **System**, **Light**, or **Dark** to follow macOS or override the appearance of all Watt windows. Each bundled theme includes light and dark palettes; the **Default** theme automatically uses the palette matching the app’s appearance.
+
+**View → Show/Hide Hidden Files** (⌘⇧.) toggles hidden files and folders in every open sidebar and remembers the choice.
 
 ## License
 

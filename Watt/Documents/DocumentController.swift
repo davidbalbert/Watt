@@ -47,6 +47,32 @@ class DocumentController: NSDocumentController {
         }
     }
 
+    func setAutosaveMode(_ mode: UserDefaults.AutosaveMode) async {
+        let defaults = UserDefaults.standard
+        guard defaults.autosaveMode != mode else { return }
+        defaults.autosaveMode = mode
+        autosavingDelay = mode == .manual ? 0 : 5
+        for document in documents.compactMap({ $0 as? Document }) {
+            guard defaults.autosaveMode == mode else { break }
+            document.refreshSavingPolicy()
+            guard mode != .manual else { continue }
+            do {
+                if mode == .inPlace, document.isDocumentEdited, !document.isDraft,
+                   let url = document.fileURL, let type = document.fileType {
+                    // A recovery autosave can clear hasUnautosavedChanges while
+                    // the original still lags. Explicitly write in place here.
+                    try await document.save(to: url, ofType: type, for: .autosaveInPlaceOperation)
+                } else if document.hasUnautosavedChanges {
+                    // Changing the delay doesn't schedule edits made while
+                    // periodic saving was off. Protect them immediately.
+                    try await document.autosave(withImplicitCancellability: false)
+                }
+            } catch {
+                document.presentErrorAsSheet(error)
+            }
+        }
+    }
+
     override func beginOpenPanel(_ openPanel: NSOpenPanel, forTypes inTypes: [String]?, completionHandler: @escaping (Int) -> Void) {
         openPanel.canChooseDirectories = true
         super.beginOpenPanel(openPanel, forTypes: inTypes, completionHandler: completionHandler)
