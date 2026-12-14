@@ -13,10 +13,39 @@ extension Logger {
 }
 
 class BaseDocument: NSDocument {
+    private final class ErrorPresentation {
+        let completionHandler: () -> Void
+
+        init(completionHandler: @escaping () -> Void) {
+            self.completionHandler = completionHandler
+        }
+    }
+
     // NSDocumentController calls init() on a background thread when a subclass's
     // canConcurrentlyReadDocuments(ofType:) returns true. See Document.read(from:ofType:).
     nonisolated override init() {
         super.init()
+    }
+
+    // Shows the error in its own activity, which waits for the document's other activities
+    // and lasts until the user dismisses the sheet. Don't call this during file access.
+    func presentErrorAsSheet(_ error: Error) {
+        performActivity(withSynchronousWaiting: false) { [self] activityDone in
+            if let windowForSheet {
+                let presentation = ErrorPresentation(completionHandler: activityDone)
+                presentError(error, modalFor: windowForSheet, delegate: self,
+                             didPresent: #selector(didPresentError(_:contextInfo:)),
+                             contextInfo: Unmanaged.passRetained(presentation).toOpaque())
+            } else {
+                presentError(error)
+                activityDone()
+            }
+        }
+    }
+
+    @objc private func didPresentError(_ didRecover: Bool, contextInfo: UnsafeMutableRawPointer) {
+        let presentation = Unmanaged<ErrorPresentation>.fromOpaque(contextInfo).takeRetainedValue()
+        presentation.completionHandler()
     }
 
     override func close() {

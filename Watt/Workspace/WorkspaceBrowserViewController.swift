@@ -411,27 +411,43 @@ class WorkspaceBrowserViewController: NSViewController {
         alert.addButton(withTitle: String(localized: "Delete"))
         alert.addButton(withTitle: String(localized: "Cancel"))
 
+        // Capture the selected files before waiting for another document activity.
+        let ids = indexes.compactMap { outlineView.item(atRow: $0) as? Dirent.ID }
+        if ids.count < indexes.count {
+            let error = NSError(domain: NSCocoaErrorDomain, code: NSFileNoSuchFileError, userInfo: nil)
+            presentErrorAsSheet(error)
+            return
+        }
+
+        var urls: [URL] = []
+        for id in ids {
+            guard let dirent = dataSource[id] else {
+                presentErrorAsSheet(Errors.noDirentInWorkspace(id))
+                return
+            }
+
+            urls.append(dirent.url)
+        }
+
+        let window = view.window!
+        let document = window.windowController?.document as? NSDocument
         Task {
-            let response = await alert.beginSheetModal(for: view.window!)
+            let response: NSApplication.ModalResponse = await withCheckedContinuation { continuation in
+                if let document {
+                    document.performActivity(withSynchronousWaiting: false) { activityDone in
+                        alert.beginSheetModal(for: window) { response in
+                            activityDone()
+                            continuation.resume(returning: response)
+                        }
+                    }
+                } else {
+                    alert.beginSheetModal(for: window) { response in
+                        continuation.resume(returning: response)
+                    }
+                }
+            }
             guard response == .alertFirstButtonReturn else {
                 return
-            }
-
-            let ids = indexes.compactMap { outlineView.item(atRow: $0) as? Dirent.ID }
-            if ids.count < indexes.count {
-                let error = NSError(domain: NSCocoaErrorDomain, code: NSFileNoSuchFileError, userInfo: nil)
-                presentErrorAsSheet(error)
-                return
-            }
-
-            var urls: [URL] = []
-            for id in ids {
-                guard let dirent = dataSource[id] else {
-                    presentErrorAsSheet(Errors.noDirentInWorkspace(id))
-                    return
-                }
-
-                urls.append(dirent.url)
             }
 
             do {

@@ -9,6 +9,94 @@ import os
 @testable import Watt
 
 final class DocumentTests: XCTestCase {
+    @MainActor
+    func testCustomErrorSheetWaitsForActivitiesAndHoldsActivityUntilDismissed() throws {
+        let doc = try Document(type: UTType.plainText.identifier)
+        defer { doc.close() }
+        let controller = NSViewController()
+        controller.view = NSView()
+        let window = NSWindow(contentViewController: controller)
+        doc.addWindowController(NSWindowController(window: window))
+
+        var finishPreviousActivity: (() -> Void)!
+        let previousActivity = expectation(description: "previous activity started")
+        doc.performActivity(withSynchronousWaiting: false) {
+            finishPreviousActivity = $0
+            previousActivity.fulfill()
+        }
+        wait(for: [previousActivity], timeout: 5)
+        controller.presentErrorAsSheet(NSError(domain: NSCocoaErrorDomain, code: NSFileReadUnknownError))
+
+        var nextActivityRan = false
+        let nextActivity = expectation(description: "next activity")
+        doc.performActivity(withSynchronousWaiting: false) { done in
+            nextActivityRan = true
+            done()
+            nextActivity.fulfill()
+        }
+
+        XCTAssertNil(window.attachedSheet)
+        finishPreviousActivity()
+        let presented = expectation(for: NSPredicate { _, _ in window.attachedSheet != nil }, evaluatedWith: nil)
+        wait(for: [presented], timeout: 5)
+        XCTAssertFalse(nextActivityRan)
+        let sheet = try XCTUnwrap(window.attachedSheet)
+        window.endSheet(sheet, returnCode: .OK)
+        wait(for: [nextActivity], timeout: 5)
+    }
+
+    class FailingReloadDocument: Document {
+        override func revert(toContentsOf url: URL, ofType typeName: String) throws {
+            throw NSError(domain: NSCocoaErrorDomain, code: NSFileReadUnknownError)
+        }
+    }
+
+    @MainActor
+    func testReloadErrorSheetAllowsFileAccessButBlocksOtherActivitiesUntilDismissed() throws {
+        let url = FileManager.default.temporaryDirectory.appending(path: "\(UUID()).txt")
+        try "external contents".write(to: url, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(at: url) }
+
+        let doc = try FailingReloadDocument(type: UTType.plainText.identifier)
+        defer { doc.close() }
+        doc.fileURL = url
+        let oldDate = Date(timeIntervalSince1970: 1)
+        doc.fileModificationDate = oldDate
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 300), styleMask: [.titled], backing: .buffered, defer: false)
+        doc.addWindowController(NSWindowController(window: window))
+
+        doc.presentedItemDidChange()
+        let presented = expectation(for: NSPredicate { _, _ in window.attachedSheet != nil }, evaluatedWith: nil)
+        wait(for: [presented], timeout: 5)
+        XCTAssertEqual(doc.fileModificationDate, oldDate)
+
+        var nextActivityRan = false
+        let nextActivity = expectation(description: "next activity")
+        doc.performActivity(withSynchronousWaiting: false) { done in
+            nextActivityRan = true
+            done()
+            nextActivity.fulfill()
+        }
+        let fileAccess = expectation(description: "file access released while sheet is open")
+        doc.performAsynchronousFileAccess { done in
+            done()
+            fileAccess.fulfill()
+        }
+        let coordinated = expectation(description: "coordinated read released while sheet is open")
+        DispatchQueue.global().async {
+            var error: NSError?
+            NSFileCoordinator().coordinate(writingItemAt: url, options: [], error: &error) { _ in
+                coordinated.fulfill()
+            }
+            XCTAssertNil(error)
+        }
+        wait(for: [fileAccess, coordinated], timeout: 5)
+        XCTAssertFalse(nextActivityRan)
+        let sheet = try XCTUnwrap(window.attachedSheet)
+        window.endSheet(sheet, returnCode: .OK)
+        wait(for: [nextActivity], timeout: 5)
+    }
+
     // Pauses the first async save after it unblocks the main thread, so a test can
     // edit the document while the save writes.
     class PausingDocument: Document {
@@ -29,6 +117,75 @@ final class DocumentTests: XCTestCase {
                 _ = resume.wait(timeout: .now() + 10)
             }
         }
+    }
+
+    class FailingFirstSaveDocument: PausingDocument {
+        override nonisolated func write(to url: URL, ofType typeName: String) throws {
+            if shouldPause.withLock({ $0 }) {
+                unblockUserInteraction()
+                throw CocoaError(.fileWriteUnknown)
+            }
+            try super.write(to: url, ofType: typeName)
+        }
+
+        override func willPresentError(_ error: Error) -> Error {
+            XCTAssertNil(windowForSheet?.attachedSheet, "Delete must wait for the save error")
+            return super.willPresentError(error)
+        }
+    }
+
+    @MainActor
+    func testWorkspaceDeleteWaitsForFailedSaveAndAllowsRetry() throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appending(path: "file.txt")
+        try "original".write(to: url, atomically: true, encoding: .utf8)
+        let doc = try FailingFirstSaveDocument(contentsOf: url, ofType: UTType.plainText.identifier)
+        defer { doc.close() }
+        let browser = WorkspaceBrowserViewController(workspace: try Workspace(url: directory))
+        let window = NSWindow(contentViewController: browser)
+        window.identifier = .init(UUID().uuidString)
+        doc.addWindowController(NSWindowController(window: window))
+        browser.outlineView.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+        guard case let .text(buffer) = doc.storage else {
+            return XCTFail("expected a text document")
+        }
+        buffer.replaceSubrange(buffer.documentRange, with: "edited")
+        doc.updateChangeCount(.changeDone)
+
+        // Use the Save action so AppKit presents the write error itself. If Delete
+        // gets there first, AppKit can lose the error and never finish the save.
+        doc.save(nil)
+        wait(for: [doc.unblocked], timeout: 5)
+        browser.delete(self)
+        // Let the browser's main-actor task request the sheet before the write fails.
+        Task { @MainActor in doc.resume.signal() }
+
+        let failed = expectation(for: NSPredicate { _, _ in window.attachedSheet != nil }, evaluatedWith: nil)
+        wait(for: [failed], timeout: 5)
+        let errorSheet = try XCTUnwrap(window.attachedSheet)
+        window.endSheet(errorSheet, returnCode: .OK)
+        let confirmation = expectation(for: NSPredicate { _, _ in
+            window.attachedSheet != nil && window.attachedSheet !== errorSheet
+        }, evaluatedWith: nil)
+        wait(for: [confirmation], timeout: 5)
+        let deleteSheet = try XCTUnwrap(window.attachedSheet)
+        window.endSheet(deleteSheet, returnCode: .alertSecondButtonReturn)
+
+        let ready = expectation(description: "both activities finished")
+        doc.performActivity(withSynchronousWaiting: false) { done in
+            done()
+            ready.fulfill()
+        }
+        guard XCTWaiter().wait(for: [ready], timeout: 5) == .completed else {
+            return XCTFail("a subsequent save would block")
+        }
+        XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "original")
+        doc.save(nil)
+        let saved = expectation(for: NSPredicate { _, _ in !doc.isDocumentEdited }, evaluatedWith: nil)
+        wait(for: [saved], timeout: 5)
+        XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "edited")
     }
 
     func testEditsMadeDuringAsynchronousSaveAreNotSaved() throws {
@@ -133,6 +290,43 @@ final class DocumentTests: XCTestCase {
         let reloaded = expectation(for: NSPredicate { _, _ in String(buffer.text) == "theirs" }, evaluatedWith: nil)
         wait(for: [reloaded], timeout: 10)
         XCTAssertEqual(other.mainThreadRanWhileReaderWaited.withLock { $0 }, true)
+    }
+
+    @MainActor
+    func testFailedReloadWhileSaveWaitsDoesNotDeadlock() throws {
+        let url = FileManager.default.temporaryDirectory.appending(path: "\(UUID()).txt")
+        try "external contents".write(to: url, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(at: url) }
+
+        let doc = try FailingReloadDocument(type: UTType.plainText.identifier)
+        defer { doc.close() }
+        doc.fileURL = url
+        doc.fileModificationDate = Date(timeIntervalSince1970: 1)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 300), styleMask: [.titled], backing: .buffered, defer: false)
+        doc.addWindowController(NSWindowController(window: window))
+
+        // While the reload waits for a reader, start an activity that waits synchronously, like
+        // a save. The reload fails, and its error sheet must not keep the save from running.
+        let other = SlowPresenter(url: url)
+        let activityRan = expectation(description: "synchronous activity ran")
+        other.whileReaderWaits = {
+            DispatchQueue.main.async {
+                doc.performActivity(withSynchronousWaiting: true) { done in
+                    XCTAssertNil(window.attachedSheet)
+                    done()
+                    activityRan.fulfill()
+                }
+            }
+        }
+        NSFileCoordinator.addFilePresenter(other)
+        defer { NSFileCoordinator.removeFilePresenter(other) }
+
+        doc.presentedItemDidChange()
+        wait(for: [activityRan], timeout: 5)
+        XCTAssertEqual(other.mainThreadRanWhileReaderWaited.withLock { $0 }, false)
+        let shown = expectation(for: NSPredicate { _, _ in window.attachedSheet != nil }, evaluatedWith: nil)
+        wait(for: [shown], timeout: 5)
+        window.endSheet(try XCTUnwrap(window.attachedSheet), returnCode: .OK)
     }
 
     @MainActor
