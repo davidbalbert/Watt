@@ -16,10 +16,12 @@ extension TextView {
     // KeyBinding Inspector: https://github.com/davidbalbert/KeyBinding-Inspector
 
     func moveSelection(_ movement: Movement) {
+        breakTypingRun()
         selection = SelectionNavigator(selection).selection(moving: movement, dataSource: layoutManager)
     }
 
     func extendSelection(_ movement: Movement) {
+        breakTypingRun()
         selection = SelectionNavigator(selection).selection(extending: movement, dataSource: layoutManager)
     }
 
@@ -416,11 +418,7 @@ extension TextView {
             return
         }
 
-        replaceSubrange((i...j).relative(to: buffer.text), with: String(buffer[j]) + String(buffer[i]))
-
-        let anchor = buffer.index(fromOldIndex: i)
-        let head = buffer.index(anchor, offsetBy: 2)
-        selection = Selection(anchor: anchor, head: head, granularity: .character)
+        replaceSubrange((i...j).relative(to: buffer.text), with: String(buffer[j]) + String(buffer[i]), kind: .transpose)
     }
 
     override func transposeWords(_ sender: Any?) {
@@ -433,12 +431,7 @@ extension TextView {
         b.push(buffer[word1.upperBound..<word2.lowerBound])
         b.push(buffer[word1])
 
-        replaceSubrange(word1.lowerBound..<word2.upperBound, with: b.build())
-
-        let anchor = buffer.index(fromOldIndex: word1.lowerBound)
-        let head = buffer.index(fromOldIndex: word2.upperBound)
-
-        selection = Selection(anchor: anchor, head: head, granularity: .character)
+        replaceSubrange(word1.lowerBound..<word2.upperBound, with: b.build(), kind: .transpose)
     }
 
 
@@ -475,8 +468,7 @@ extension TextView {
     }
 
     override func insertTab(_ sender: Any?) {
-        replaceSubrange(selection.range, with: AttributedRope("\t", attributes: typingAttributes))
-        unmarkText()
+        replaceSubrange(selection.range, with: "\t", kind: .typing)
     }
 
     override func insertBacktab(_ sender: Any?) {
@@ -484,8 +476,8 @@ extension TextView {
     }
 
     override func insertNewline(_ sender: Any?) {
-        replaceSubrange(selection.range, with: AttributedRope("\n", attributes: typingAttributes))
-        unmarkText()
+        breakTypingRun()
+        replaceSubrange(selection.range, with: "\n", kind: .typing)
     }
 
     override func insertParagraphSeparator(_ sender: Any?) {
@@ -540,32 +532,27 @@ extension TextView {
 
     override func deleteForward(_ sender: Any?) {
         let range = SelectionNavigator(selection).rangeToDelete(movement: .right, dataSource: layoutManager)
-        replaceSubrange(range, with: "")
-        unmarkText()
+        replaceSubrange(range, with: "", kind: selection.isCaret ? .forwardDelete : .command)
     }
 
     override func deleteBackward(_ sender: Any?) {
         let range = SelectionNavigator(selection).rangeToDelete(movement: .left, dataSource: layoutManager)
-        replaceSubrange(range, with: "")
-        unmarkText()
+        replaceSubrange(range, with: "", kind: selection.isCaret ? .typing : .command)
     }
 
     override func deleteBackwardByDecomposingPreviousCharacter(_ sender: Any?) {
         let (range, s) = SelectionNavigator(selection).replacementForDeleteBackwardsByDecomposing(dataSource: layoutManager)
-        replaceSubrange(range, with: AttributedRope(s, attributes: typingAttributes))
-        unmarkText()
+        replaceSubrange(range, with: s, kind: selection.isCaret ? .typing : .command)
     }
 
     override func deleteWordForward(_ sender: Any?) {
         let range = SelectionNavigator(selection).rangeToDelete(movement: .wordRight, dataSource: layoutManager)
         replaceSubrange(range, with: "")
-        unmarkText()
     }
 
     override func deleteWordBackward(_ sender: Any?) {
         let range = SelectionNavigator(selection).rangeToDelete(movement: .wordLeft, dataSource: layoutManager)
         replaceSubrange(range, with: "")
-        unmarkText()
     }
 
     // Follow Xcode's lead and make deleteToBeginningOfLine: behave like deleteToBeginningOfParagraph:.
@@ -577,25 +564,21 @@ extension TextView {
     override func deleteToBeginningOfLine(_ sender: Any?) {
         let range = SelectionNavigator(selection).rangeToDelete(movement: .beginningOfParagraph, dataSource: layoutManager)
         replaceSubrange(range, with: "")
-        unmarkText()
     }
 
     override func deleteToEndOfLine(_ sender: Any?) {
         let range = SelectionNavigator(selection).rangeToDelete(movement: .endOfLine, dataSource: layoutManager)
         replaceSubrange(range, with: "")
-        unmarkText()
     }
 
     override func deleteToBeginningOfParagraph(_ sender: Any?) {
         let range = SelectionNavigator(selection).rangeToDelete(movement: .beginningOfParagraph, dataSource: layoutManager)
         replaceSubrange(range, with: "")
-        unmarkText()
     }
 
     override func deleteToEndOfParagraph(_ sender: Any?) {
         let range = SelectionNavigator(selection).rangeToDelete(movement: .endOfParagraph, dataSource: layoutManager)
         replaceSubrange(range, with: "")
-        unmarkText()
     }
 
 

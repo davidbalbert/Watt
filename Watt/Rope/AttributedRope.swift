@@ -564,7 +564,7 @@ extension AttributedSubrope {
         let range = Range(unvalidatedRange: bounds)
 
         var sb = SpansBuilder<AttributedRope.Attributes>(totalCount: range.count)
-        sb.add(attributes, covering: range)
+        sb.add(attributes, covering: 0..<range.count)
 
         let upperBound = base.spans.upperBound
         let text = base.text

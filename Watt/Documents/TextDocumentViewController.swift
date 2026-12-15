@@ -13,9 +13,10 @@ class TextDocumentViewController: DocumentViewController {
     private var appliedTheme: Theme.Name?
     private var appliedDarkAppearance: Bool?
     
-    init(buffer: Buffer) {
+    init(document: Document, buffer: Buffer) {
         self.buffer = buffer
         super.init(nibName: nil, bundle: nil)
+        self.document = document
     }
     
     required init?(coder: NSCoder) {
@@ -27,6 +28,7 @@ class TextDocumentViewController: DocumentViewController {
         let scrollView = TextView.scrollableTextView()
         let textView = scrollView.documentView as! TextView
         textView.buffer = buffer
+        textView.document = document
         textView.textContainerInset = NSEdgeInsets(top: 5, left: 0, bottom: 5, right: 0)
         view = scrollView
         NotificationCenter.default.addObserver(self, selector: #selector(settingsDidChange(_:)),
