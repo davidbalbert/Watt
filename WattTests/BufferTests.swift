@@ -17,6 +17,37 @@ extension Rope {
 }
 
 final class BufferTests: XCTestCase {
+    @MainActor
+    func testSharedBufferEditsAdjustSelectionsInOtherViews() {
+        let cases: [(Range<Int>, String, Int, NSRange, NSRange)] = [
+            // Replacement, new text, old caret, expected UTF-16 caret and selection.
+            (0..<0, "😀", 3, NSRange(location: 5, length: 0), NSRange(location: 3, length: 4)),
+            (3..<3, "XY", 3, NSRange(location: 5, length: 0), NSRange(location: 1, length: 6)),
+            (1..<1, "XY", 6, NSRange(location: 8, length: 0), NSRange(location: 3, length: 4)),
+            (5..<5, "XY", 0, NSRange(location: 0, length: 0), NSRange(location: 1, length: 4)),
+            (2..<6, "Q", 4, NSRange(location: 3, length: 0), NSRange(location: 1, length: 1)),
+            (0..<6, "", 7, NSRange(location: 1, length: 0), NSRange(location: 0, length: 0)),
+            (2..<3, "Q", 0, NSRange(location: 0, length: 0), NSRange(location: 1, length: 4))
+        ]
+        for (edit, replacement, caret, expectedCaret, expectedSelection) in cases {
+            let buffer = Buffer("abcdef\n", language: .plainText)
+            let first = TextView(frame: .zero)
+            let second = TextView(frame: .zero)
+            first.buffer = buffer
+            second.buffer = buffer
+            first.selection = Selection(range: Range(1..<5, in: buffer), affinity: .upstream,
+                                        granularity: .word, xOffset: nil, markedRange: nil)
+            second.selection = Selection(caretAt: buffer.index(at: caret), affinity: .downstream, granularity: .character)
+
+            buffer.replaceSubrange(Range(edit, in: buffer), with: replacement)
+
+            XCTAssertEqual(second.selectedRange(), expectedCaret)
+            XCTAssertEqual(first.selectedRange(), expectedSelection)
+            XCTAssertEqual(first.selection.affinity, .upstream)
+            XCTAssertEqual(first.selection.granularity, .word)
+        }
+    }
+
     func testApplyingMultipleTokens() {
         let code = """
         #include <stdio.h>

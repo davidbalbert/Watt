@@ -2070,6 +2070,34 @@ final class RopeTests: XCTestCase {
 
     // MARK: - Deltas
 
+    func testDeltaTransformsOffsetsAcrossMultipleEdits() {
+        // abcdefghijklmn -> 😀cdeXijYZklRST (the emoji takes four bytes).
+        var builder = BTreeDeltaBuilder<Rope>(14)
+        builder.replaceSubrange(0..<2, with: "😀")
+        builder.replaceSubrange(5..<8, with: "X")
+        builder.replaceSubrange(10..<10, with: "YZ")
+        builder.replaceSubrange(12..<14, with: "RST")
+        let delta = builder.build()
+
+        let before = [0, 0, 4, 5, 6, 7, 7, 7, 8, 9, 10, 13, 14, 14, 17]
+        let after = [4, 4, 4, 5, 6, 8, 8, 8, 8, 9, 12, 13, 17, 17, 17]
+        for offset in 0...14 {
+            XCTAssertEqual(delta.transform(offset, afterInsertion: false), before[offset], "old offset \(offset)")
+            XCTAssertEqual(delta.transform(offset, afterInsertion: true), after[offset], "old offset \(offset)")
+        }
+    }
+
+    func testDeltaTransformsOffsetsAtAppendedText() {
+        for end in [0, 3] {
+            var builder = BTreeDeltaBuilder<Rope>(end)
+            builder.replaceSubrange(end..<end, with: "XY")
+            let delta = builder.build()
+
+            XCTAssertEqual(delta.transform(end, afterInsertion: false), end)
+            XCTAssertEqual(delta.transform(end, afterInsertion: true), end + 2)
+        }
+    }
+
     func testDeltaSummarizeCombiningCharactersAtChunkBoundary() {
         XCTAssertEqual(1024, Chunk.maxSize)
 
