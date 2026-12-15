@@ -200,6 +200,52 @@ class Document: BaseDocument {
         storage = .text(Buffer())
     }
 
+    override func revert(toContentsOf url: URL, ofType typeName: String) throws {
+        guard case .text(let buffer) = storage, let manager = undoManager else {
+            try super.revert(toContentsOf: url, ofType: typeName)
+            return
+        }
+
+        // Snapshot the final candidate without its temporary styling. A failed
+        // read must leave both the live composition and its history alone.
+        var original = buffer.contents
+        let composition = activeTextView?.composition
+        if let view = activeTextView, let marked = view.selection.markedRange {
+            original[marked].setAttributes(view.typingAttributes)
+            composition?.after = SavedSelection(view.selection)
+        }
+        let before = selectionsForRevert(in: buffer)
+        do {
+            // Keep AppKit's file and version bookkeeping, but let it clear
+            // a disposable history instead of the document's real one.
+            undoManager = UndoManager()
+            defer { undoManager = manager }
+            try super.revert(toContentsOf: url, ofType: typeName)
+
+            // Close both groups while detached. On a document's first edit,
+            // AppKit can defer the change count until after an autosave safety
+            // check, which would mark the reverted document edited again.
+            if let composition {
+                activeTextView?.inputContext?.discardMarkedText()
+                record(composition, in: manager)
+            }
+            typingRun = nil
+            record(TextEdit(range: 0..<buffer.utf8.count, removed: original,
+                            before: before, after: selectionsForRevert(in: buffer)), in: manager)
+        }
+        updateChangeCount(.changeCleared)
+    }
+
+    private func selectionsForRevert(in buffer: Buffer) -> SavedSelection {
+        var result = SavedSelection(activeTextView?.selection ?? Selection(atStartOf: buffer))
+        for controller in documentViewControllers where controller.isViewLoaded {
+            if let view = (controller.view as? NSScrollView)?.documentView as? TextView {
+                result.perView.append(.init(view: view, selection: SavedSelection(view.selection)))
+            }
+        }
+        return result
+    }
+
     // When canConcurrentlyReadDocuments(ofType:) returns true, the document is initialized and read
     // on a background thread, and then transfered to the main thread to present UI.
     //
