@@ -182,10 +182,21 @@ final class SettingsWindowController: NSWindowController, NSToolbarDelegate {
         let fontRow = NSStackView(views: [family, size, label(String(localized: "pt")), stepper])
         fontRow.spacing = 8
         fontRow.alignment = .centerY
-        let fontGrid = section(String(localized: "Editor"), rows: [(String(localized: "Font:"), fontRow)])
+        let insertionPoint = NSButton(checkboxWithTitle: String(localized: "Use system insertion point"),
+                                      target: self, action: #selector(changeInsertionPoint(_:)))
+        insertionPoint.state = defaults.insertionPointStyle == .system ? .on : .off
+        let insertionPointDetail = label(String(localized: "Uses macOS's insertion point style and animations."), small: true)
+        let insertionPointRow = column([insertionPoint, insertionPointDetail], spacing: 4)
+        let fontGrid = section(String(localized: "Editor"), rows: [
+            (String(localized: "Font:"), fontRow),
+            (String(localized: "Insertion point:"), insertionPointRow),
+        ])
         let fontLabel = fontGrid.cell(atColumnIndex: 0, rowIndex: 1)
         fontLabel.yPlacement = .none
         fontLabel.contentView!.firstBaselineAnchor.constraint(equalTo: family.firstBaselineAnchor).isActive = true
+        let insertionPointLabel = fontGrid.cell(atColumnIndex: 0, rowIndex: 2)
+        insertionPointLabel.yPlacement = .none
+        insertionPointLabel.contentView!.firstBaselineAnchor.constraint(equalTo: insertionPoint.firstBaselineAnchor).isActive = true
 
         let appearances = NSStackView()
         appearances.spacing = 6
@@ -269,6 +280,10 @@ final class SettingsWindowController: NSWindowController, NSToolbarDelegate {
     @objc private func changeFontSize(_ sender: NSControl) {
         defaults.editorFontSize = sender.doubleValue
         rebuild()
+    }
+
+    @objc private func changeInsertionPoint(_ sender: NSButton) {
+        defaults.insertionPointStyle = sender.state == .on ? .system : .watt
     }
 }
 

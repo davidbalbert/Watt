@@ -14,6 +14,11 @@ extension UserDefaults {
         case inPlace
     }
 
+    enum InsertionPointStyle: String {
+        case system
+        case watt
+    }
+
     enum AppearanceMode: String, CaseIterable {
         case system
         case light
@@ -47,6 +52,12 @@ extension UserDefaults {
         static let editorFontSize = "editorFontSize"
         static let appearanceMode = "appearanceMode"
         static let editorTheme = "editorTheme"
+        static let insertionPointStyle = "insertionPointStyle"
+    }
+
+    var insertionPointStyle: InsertionPointStyle {
+        get { string(forKey: Keys.insertionPointStyle).flatMap(InsertionPointStyle.init(rawValue:)) ?? .system }
+        set { set(newValue.rawValue, forKey: Keys.insertionPointStyle) }
     }
 
     var autosaveMode: AutosaveMode {

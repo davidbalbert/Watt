@@ -58,6 +58,15 @@ extension TextView {
 
     func updateInsertionPointTimer() {
         insertionPointTimer?.invalidate()
+        insertionPointTimer = nil
+
+        if insertionPointStyle == .system {
+            insertionPointLayer.isHidden = true
+            systemInsertionIndicator.displayMode = shouldDrawInsertionPoint && selection.isCaret ? .automatic : .hidden
+            return
+        }
+
+        systemInsertionIndicator.displayMode = .hidden
 
         guard shouldDrawInsertionPoint else {
             insertionPointLayer.isHidden = true
