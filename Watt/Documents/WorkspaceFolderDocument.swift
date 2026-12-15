@@ -34,40 +34,7 @@ class WorkspaceFolderDocument: BaseDocument {
     }
 
     override func shouldCloseWindowController(_ windowController: NSWindowController, delegate: Any?, shouldClose shouldCloseSelector: Selector?, contextInfo: UnsafeMutableRawPointer?) {
-        Logger.documentLog.debug("WorkspaceFolderDocument.shouldCloseWindowController")
-
-        // In a workspace window, the window should close if
-        //   - All of the Documents in windows tabs are being shown in other windows, or
-        //   - If all of the tabs that are only shown in this window successfully saved
-        // - And
-        //   - The window shouldClose (call super)
-
-        assert(windowController.isWindowLoaded)
-
-        let windowController = windowController as! WorkspaceWindowController
-
-        Task {
-            for controller in windowController.documentViewControllers {
-                guard let document = controller.document else {
-                    continue
-                }
-
-                let isOpenInOtherWindow = document.documentViewControllers.contains { vc in
-                    vc.view.window != nil && vc.view.window != windowController.window
-                }
-
-                if isOpenInOtherWindow {
-                    continue
-                }
-
-                if await !document.canClose() {
-                    _ = (delegate as AnyObject?)?.perform(shouldCloseSelector, with: document, with: false, with: contextInfo)
-                    return
-                }
-            }
-
-            super.shouldCloseWindowController(windowController, delegate: delegate, shouldClose: shouldCloseSelector, contextInfo: contextInfo)
-        }
+        (windowController as! EditorWindowController).shouldClose(delegate: delegate, selector: shouldCloseSelector, context: contextInfo)
     }
 
     override func canClose(withDelegate delegate: Any, shouldClose shouldCloseSelector: Selector?, contextInfo: UnsafeMutableRawPointer?) {

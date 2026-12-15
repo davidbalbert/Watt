@@ -365,7 +365,7 @@ CA
                                 <modifierMask key="keyEquivalentModifierMask"/>
                                 <menu key="submenu" title="Font" systemMenu="font" id="aXa-aM-Jaq">
                                     <items>
-                                        <menuItem title="Show Fonts" keyEquivalent="t" id="Q5e-8K-NDq">
+                                        <menuItem title="Show Fonts" id="Q5e-8K-NDq">
                                             <connections>
                                                 <action selector="orderFrontFontPanel:" target="YLy-65-1bz" id="WHr-nq-2xA"/>
                                             </connections>
@@ -516,7 +516,7 @@ CA
                                 <modifierMask key="keyEquivalentModifierMask"/>
                                 <menu key="submenu" title="Text" id="d9c-me-L2H">
                                     <items>
-                                        <menuItem title="Align Left" keyEquivalent="{" id="ZM1-6Q-yy1">
+                                        <menuItem title="Align Left" id="ZM1-6Q-yy1">
                                             <connections>
                                                 <action selector="alignLeft:" target="-1" id="zUv-R1-uAa"/>
                                             </connections>
@@ -532,7 +532,7 @@ CA
                                                 <action selector="alignJustified:" target="-1" id="ljL-7U-jND"/>
                                             </connections>
                                         </menuItem>
-                                        <menuItem title="Align Right" keyEquivalent="}" id="wb2-vD-lq4">
+                                        <menuItem title="Align Right" id="wb2-vD-lq4">
                                             <connections>
                                                 <action selector="alignRight:" target="-1" id="r48-bG-YeY"/>
                                             </connections>

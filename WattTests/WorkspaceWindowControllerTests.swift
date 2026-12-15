@@ -11,13 +11,15 @@ final class WorkspaceWindowControllerTests: XCTestCase {
         folder.workspace = try Workspace(url: folderURL)
         folder.fileURL = folderURL
         let controller = WorkspaceWindowController(workspaceDocument: folder)
-        let document = NSDocument()
+        folder.addWindowController(controller)
+        controller.loadWindowIfNeeded()
+        defer { controller.window?.close() }
+        let document = try Document(type: "public.plain-text")
         let fileURL = folderURL.appendingPathComponent("Selected.txt")
         document.fileURL = fileURL
-        controller._selectedURLs = [fileURL]
 
-        for currentDocument in [document, folder] {
-            controller.document = currentDocument
+        for hasOpenDocument in [false, true] {
+            if hasOpenDocument { controller.editor.open(document) }
             let coder = NSKeyedArchiver(requiringSecureCoding: true)
             controller.encodeRestorableState(with: coder)
             coder.finishEncoding()
@@ -25,12 +27,10 @@ final class WorkspaceWindowControllerTests: XCTestCase {
             defer { state.finishDecoding() }
 
             XCTAssertEqual(state.decodeObject(of: NSURL.self, forKey: DocumentController.RestorationKeys.substituteDocumentURL) as? URL, folderURL)
-            XCTAssertEqual(state.decodeArrayOfObjects(ofClass: NSURL.self, forKey: WorkspaceWindowController.RestorationKeys.selectedURLs) as? [URL], [fileURL])
-            let hasOpenDocument = state.containsValue(forKey: WorkspaceWindowController.RestorationKeys.openDocumentURL)
-            XCTAssertEqual(hasOpenDocument, currentDocument === document)
-            if hasOpenDocument {
-                XCTAssertEqual(state.decodeObject(of: NSURL.self, forKey: WorkspaceWindowController.RestorationKeys.openDocumentURL) as? URL, fileURL)
-            }
+            let data = try XCTUnwrap(state.decodeObject(of: NSData.self, forKey: "editorLayout") as Data?)
+            let snapshot = try JSONDecoder().decode(EditorViewController.Snapshot.self, from: data)
+            XCTAssertEqual(snapshot.documents.map(\.url), hasOpenDocument ? [fileURL] : [])
+            XCTAssertEqual(snapshot.panes.first?.selected, controller.editor.focusedTab?.id)
         }
     }
 
@@ -44,7 +44,7 @@ final class WorkspaceWindowControllerTests: XCTestCase {
         folder.workspace = try Workspace(url: folderURL)
         folder.fileURL = folderURL
         let controller = WorkspaceWindowController(workspaceDocument: folder)
-        let document = NSDocument()
+        let document = try Document(type: "public.plain-text")
         document.fileURL = folderURL.appendingPathComponent("Document.swift")
         controller.document = document
         XCTAssertFalse(controller.isWindowLoaded)
