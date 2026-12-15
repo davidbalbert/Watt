@@ -6,6 +6,7 @@
 //
 
 import Cocoa
+import CryptoKit
 import UniformTypeIdentifiers
 import os
 
@@ -17,6 +18,60 @@ enum DocumentStorage {
 class Document: BaseDocument {
     var storage: DocumentStorage?
     var documentViewControllers: [DocumentViewController] = []
+    // Shared by window snapshots so an untitled document split across windows
+    // restores as one buffer, rather than several independent copies.
+    var editorRestorationID = UUID()
+    private var restoredUntitledVersions: Set<SHA256.Digest> = []
+
+    func restoreUntitledContents(_ data: Data, recoveryURL: URL? = nil) {
+        guard case .text(let buffer) = storage else { return }
+        // Multiple windows can replay the same snapshot. Don't reopen a copy
+        // for a version we've already presented.
+        let isNew = restoredUntitledVersions.insert(SHA256.hash(data: data)).inserted
+        if Data(buffer.text) == data {
+            if let recoveryURL, autosavedContentsFileURL == nil { autosavedContentsFileURL = recoveryURL }
+            return
+        }
+        guard isNew else { return }
+
+        let text = String(decoding: data, as: UTF8.self)
+        if restoredUntitledVersions.count == 1, autosavedContentsFileURL == nil, !isDocumentEdited {
+            buffer.replaceContents(with: text, language: buffer.language)
+            if !data.isEmpty { updateChangeCount(.changeDone) }
+        } else {
+            // There is no edit revision shared by the two sources. An async
+            // autosave can finish after a snapshot of newer text was encoded.
+            // Keep the shared buffer and offer the other version for review.
+            let copy = Document()
+            copy.fileType = fileType ?? UTType.plainText.identifier
+            copy.storage = .text(Buffer(text, language: buffer.language))
+            copy.displayName = String(localized: "Recovered Copy of \(displayName)")
+            if let recoveryURL {
+                // Let AppKit clean up this recovery file when the copy closes.
+                DocumentController.autosavedDocumentIDs[recoveryURL.path] = copy.editorRestorationID.uuidString
+                copy.autosavedContentsFileURL = recoveryURL
+            }
+            copy.updateChangeCount(.changeDone)
+            DocumentController.shared.addDocument(copy)
+            copy.makeWindowControllers()
+            copy.showWindows()
+        }
+    }
+
+    override var autosavedContentsFileURL: URL? {
+        didSet {
+            if let oldValue, oldValue != autosavedContentsFileURL {
+                DocumentController.autosavedDocumentIDs.removeValue(forKey: oldValue.path)
+            }
+            if let url = autosavedContentsFileURL {
+                if let value = DocumentController.autosavedDocumentIDs[url.path], let id = UUID(uuidString: value) {
+                    editorRestorationID = id
+                } else {
+                    DocumentController.autosavedDocumentIDs[url.path] = editorRestorationID.uuidString
+                }
+            }
+        }
+    }
 
     override class func canConcurrentlyReadDocuments(ofType typeName: String) -> Bool {
         true
@@ -143,14 +198,18 @@ class Document: BaseDocument {
     }
 
     override func makeWindowControllers() {
-        switch storage! {
-        case let .text(buffer):
-            let windowController = TextDocumentWindowController(buffer: buffer)
-            addWindowController(windowController)
-        case let .generic(url):
-            let windowController = GenericDocumentWindowController(url: url)
-            addWindowController(windowController)
-        }
+        addWindowController(EditorWindowController())
+    }
+
+    override func restoreWindow(withIdentifier identifier: NSUserInterfaceItemIdentifier, state: NSCoder, completionHandler: @escaping (NSWindow?, Error?) -> Void) {
+        // NSDocument's default reuses its only window even for a different ID.
+        // A document can be the focused tab of several independent editor windows.
+        let controller = windowControllers.first(where: { $0.isWindowLoaded && $0.window?.identifier == identifier })
+            ?? windowControllers.first(where: { !$0.isWindowLoaded })
+            ?? EditorWindowController()
+        if controller.document !== self { addWindowController(controller) }
+        controller.window?.identifier = identifier
+        completionHandler(controller.window, nil)
     }
 
     func makeDocumentViewController() -> DocumentViewController {
@@ -183,7 +242,11 @@ class Document: BaseDocument {
 
     override func shouldCloseWindowController(_ windowController: NSWindowController, delegate: Any?, shouldClose shouldCloseSelector: Selector?, contextInfo: UnsafeMutableRawPointer?) {
         Logger.documentLog.debug("Document.shouldCloseWindowController")
-        super.shouldCloseWindowController(windowController, delegate: delegate, shouldClose: shouldCloseSelector, contextInfo: contextInfo)
+        if let windowController = windowController as? EditorWindowController {
+            windowController.shouldClose(delegate: delegate, selector: shouldCloseSelector, context: contextInfo)
+        } else {
+            super.shouldCloseWindowController(windowController, delegate: delegate, shouldClose: shouldCloseSelector, contextInfo: contextInfo)
+        }
     }
 
     func shouldCloseDocumentViewController(_ viewController: DocumentViewController) async -> Bool {
@@ -276,17 +339,12 @@ class Document: BaseDocument {
     }
 
     override func close() {
-        var didCloseTab = false
         for vc in documentViewControllers {
-            removeDocumentViewController(vc)
-            if let wc = vc.view.window?.windowController as? WorkspaceWindowController {
-                wc.closeDocumentViewController(vc)
-                didCloseTab = true
+            if let editor = vc.editor, let tab = editor.tabs.first(where: { $0.controller === vc }) {
+                editor.remove(tab)
+            } else {
+                removeDocumentViewController(vc)
             }
-        }
-
-        if didCloseTab {
-            (DocumentController.shared as! DocumentController).skipNoteNextRecentDocument = true
         }
 
         // Closes all of the document's windows and removes the document from its document controller.
