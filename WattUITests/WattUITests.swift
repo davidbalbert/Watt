@@ -24,7 +24,7 @@ final class WattUITests: XCTestCase {
     }
 
     @MainActor
-    func testTabsSelectAndCloseThroughMenusAndKeyboard() throws {
+    func testTabsSplitAndCloseThroughMenusAndKeyboard() throws {
         let app = XCUIApplication()
         app.launchArguments = ["-ApplePersistenceIgnoreState", "YES"]
         app.launch()
@@ -38,6 +38,14 @@ final class WattUITests: XCTestCase {
         app.typeKey("]", modifierFlags: [.command, .shift])
         let second = window.radioButtons.element(boundBy: 1)
         XCTAssertEqual(second.value as? Int, 1)
+        second.coordinate(withNormalizedOffset: CGVector(dx: 0.14, dy: 0.5)).rightClick()
+        XCTAssertTrue(second.menuItems["Split Right"].waitForExistence(timeout: 2))
+        second.menuItems["Split Right"].click()
+        XCTAssertEqual(window.radioButtons.count, 3)
+        XCTAssertEqual(app.windows.count, 1)
+        app.typeKey("w", modifierFlags: .command)
+        XCTAssertEqual(window.radioButtons.count, 2)
+        XCTAssertEqual(window.sheets.count, 0)
         let firstName = window.radioButtons.firstMatch.label
         for _ in 0..<8 { app.typeKey("t", modifierFlags: .command) }
         let overflow = window.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "All Tabs")).firstMatch
@@ -62,21 +70,21 @@ final class WattUITests: XCTestCase {
         let window = app.windows.firstMatch
         XCTAssertTrue(window.waitForExistence(timeout: 5))
         app.typeText("An unsaved document\n")
-        let windowMenu = app.menuBars.menuBarItems["Window"]
-        windowMenu.click()
-        windowMenu.menuItems["Duplicate Tab"].click()
+        let tab = window.radioButtons.firstMatch
+        tab.rightClick()
+        tab.menuItems["Split Down"].click()
         XCTAssertEqual(window.radioButtons.count, 2)
-        app.typeText("Both tabs share this edit\n")
+        app.typeText("Both splits share this edit\n")
         window.radioButtons.firstMatch.click()
         app.typeKey("a", modifierFlags: .command)
         app.typeKey("c", modifierFlags: .command)
-        XCTAssertEqual(NSPasteboard.general.string(forType: .string), "Both tabs share this edit\nAn unsaved document\n")
+        XCTAssertEqual(NSPasteboard.general.string(forType: .string), "Both splits share this edit\nAn unsaved document\n")
         app.typeKey(.rightArrow, modifierFlags: [])
-        app.typeText("An edit from the original tab\n")
+        app.typeText("An edit from the original pane\n")
         window.radioButtons.element(boundBy: 1).click()
         app.typeKey("a", modifierFlags: .command)
         app.typeKey("c", modifierFlags: .command)
-        XCTAssertEqual(NSPasteboard.general.string(forType: .string), "Both tabs share this edit\nAn unsaved document\nAn edit from the original tab\n")
+        XCTAssertEqual(NSPasteboard.general.string(forType: .string), "Both splits share this edit\nAn unsaved document\nAn edit from the original pane\n")
         app.typeKey("w", modifierFlags: .command)
         XCTAssertEqual(window.radioButtons.count, 1)
         XCTAssertEqual(window.sheets.count, 0)

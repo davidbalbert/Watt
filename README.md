@@ -16,7 +16,7 @@ See [this YouTube playlist](https://www.youtube.com/playlist?list=PLlwwvfE7L-7mS
 - Full Unicode support (extended grapheme clusters, emoji sequences, skin tone modifiers, etc.).
 - Monospaced and proportional typefaces.
 - A files sidebar supporting live updates, drag and drop, and file renaming.
-- Tabs with native file proxy icons and independent selections and scrolling.
+- Tabs with native file proxy icons, nested split views, and independent selections and scrolling.
 - System key bindings and [IMEs](https://en.wikipedia.org/wiki/Input_method) (emoji picker, Romaji, marked text, etc.).
 - macOS integration: autosave, file history, reload on change, proxy icons, concurrent file loading, etc.
 - Syntax highlighting using Tree-sitter (only C for now).
