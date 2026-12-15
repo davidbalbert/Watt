@@ -422,12 +422,18 @@ final class EditorViewController: NSViewController, NSSplitViewDelegate {
     }
 
     func restore(_ snapshot: Snapshot) async {
+        let discarded = Document.discardedEditorRestorationIDs
+        let states = snapshot.documents.filter { !discarded.contains($0.id.uuidString) }
+        if states.count != snapshot.documents.count { changed() }
+        // Keep the initial editor when every document in the old window was discarded.
+        if states.isEmpty && !snapshot.documents.isEmpty { return }
+
         var documents: [UUID: Document] = [:]
         let initial = focusedTab?.document
         let activeDocumentID = snapshot.panes.first(where: { $0.id == snapshot.focused }).flatMap { pane in
             pane.tabs.first(where: { $0.id == pane.selected })?.document
         }
-        for state in snapshot.documents {
+        for state in states {
             do {
                 if let existing = DocumentController.shared.documents.compactMap({ $0 as? Document }).first(where: { $0.editorRestorationID == state.id }) {
                     documents[state.id] = existing
@@ -466,6 +472,11 @@ final class EditorViewController: NSViewController, NSSplitViewDelegate {
             panes[pane.id] = pane
             for state in state.tabs {
                 if let document = documents[state.document] { pane.insert(DocumentTab(document: document, id: state.id)) }
+            }
+            if pane.tabs.isEmpty, state.tabs.contains(where: { discarded.contains($0.document.uuidString) }),
+               let remaining = layout.removing(pane.id) {
+                layout = remaining
+                panes.removeValue(forKey: pane.id)
             }
             if let selected = pane.tabs.first(where: { $0.id == state.selected }) { pane.select(selected, focus: false) }
         }

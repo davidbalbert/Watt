@@ -22,12 +22,21 @@ final class DocumentTab {
 final class DocumentTabView: NSView, NSDraggingSource {
     static let pasteboardType = NSPasteboard.PasteboardType("com.davidbalbert.Watt.document-tab")
     static let height: CGFloat = 28
+    private static let editedDot: NSImage = {
+        let image = NSImage(size: NSSize(width: 20, height: 20), flipped: false) { _ in
+            NSColor.black.setFill()
+            NSBezierPath(ovalIn: NSRect(x: 6.75, y: 6.75, width: 6.5, height: 6.5)).fill()
+            return true
+        }
+        image.isTemplate = true
+        return image
+    }()
 
     let tab: DocumentTab
     weak var pane: DocumentPaneViewController?
     private let proxy: NSButton
     private let nameField = NSTextField(labelWithString: "")
-    private let closeButton = NSButton(title: "×", target: nil, action: nil)
+    private let closeButton = NSButton(title: "", target: nil, action: nil)
     private var observations: [NSKeyValueObservation] = []
     private var hovering = false
     private var mouseDownLocation: NSPoint?
@@ -67,7 +76,6 @@ final class DocumentTabView: NSView, NSDraggingSource {
         nameField.lineBreakMode = .byTruncatingMiddle
         closeButton.isBordered = false
         closeButton.font = .systemFont(ofSize: 14)
-        closeButton.contentTintColor = .secondaryLabelColor
         closeButton.target = self
         closeButton.action = #selector(closeTab(_:))
         closeButton.setAccessibilityLabel(String(localized: "Close Tab"))
@@ -78,6 +86,9 @@ final class DocumentTabView: NSView, NSDraggingSource {
         for child in [proxy, nameField, closeButton] { addSubview(child) }
         observations = [
             tab.document.observe(\.fileURL, options: [.new]) { [weak self] _, _ in
+                MainActor.assumeIsolated { self?.update() }
+            },
+            tab.document.observe(\.isDocumentEdited, options: [.new]) { [weak self] _, _ in
                 MainActor.assumeIsolated { self?.update() }
             },
             tab.document.observe(\.displayName, options: [.new]) { [weak self] _, _ in
@@ -132,6 +143,9 @@ final class DocumentTabView: NSView, NSDraggingSource {
 
     func update() {
         let document = tab.document
+        // AppKit reserves the classic dirty dot and faded proxy for documents
+        // that require an explicit save, even before an in-place autosave runs.
+        let showsEditedState = document.isDocumentEdited && !type(of: document).autosavesInPlace
         // The buffer's theme is independent of the chrome's appearance. A light
         // buffer in Dark Mode still needs a light, readable attached tab.
         if isSelected, let background = pane?.contentBackgroundColor.usingColorSpace(.deviceRGB) {
@@ -148,9 +162,15 @@ final class DocumentTabView: NSView, NSDraggingSource {
         if isNativeProxy {
             proxy.perform(NSSelectorFromString("setRepresentedURL:"), with: document.fileURL)
             if document.fileURL == nil { proxy.image = NSWorkspace.shared.icon(for: .plainText) }
+            let selector = NSSelectorFromString("setDocumentEdited:")
+            if proxy.responds(to: selector) {
+                typealias Setter = @convention(c) (AnyObject, Selector, Bool) -> Void
+                unsafeBitCast(proxy.method(for: selector), to: Setter.self)(proxy, selector, showsEditedState)
+            }
         } else {
             proxy.image = document.fileURL.map { NSWorkspace.shared.icon(forFile: $0.path) }
                 ?? NSImage(named: NSImage.multipleDocumentsName)
+            proxy.alphaValue = showsEditedState ? 0.5 : 1
         }
         let active = window?.isMainWindow == true && NSApp.isActive
         let focused = pane?.editor?.focusedPane === pane && active
@@ -158,7 +178,12 @@ final class DocumentTabView: NSView, NSDraggingSource {
         nameField.font = .systemFont(ofSize: 12, weight: isSelected && focused ? .medium : .regular)
         proxy.isHidden = dragging
         nameField.isHidden = dragging
-        closeButton.isHidden = dragging || (!hovering && !(isSelected && focused))
+        let showsEditedDot = !hovering && showsEditedState
+        closeButton.title = showsEditedDot ? "" : "×"
+        closeButton.image = showsEditedDot ? Self.editedDot : nil
+        closeButton.imagePosition = showsEditedDot ? .imageOnly : .noImage
+        closeButton.contentTintColor = showsEditedDot && focused ? .labelColor : .secondaryLabelColor
+        closeButton.isHidden = dragging || (!hovering && !(isSelected && focused) && !showsEditedState)
         needsDisplay = true
     }
 

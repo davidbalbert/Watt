@@ -12,6 +12,8 @@ final class DocumentTests: XCTestCase {
     // Pauses the first async save after it unblocks the main thread, so a test can
     // edit the document while the save writes.
     class PausingDocument: Document {
+        override class var autosavesInPlace: Bool { true }
+
         nonisolated let unblocked = XCTestExpectation(description: "unblocked user interaction")
         nonisolated let resume = DispatchSemaphore(value: 0)
         nonisolated let shouldPause = OSAllocatedUnfairLock(initialState: true)
@@ -31,12 +33,27 @@ final class DocumentTests: XCTestCase {
         }
     }
 
+    private class NonInPlaceDocument: PausingDocument {
+        override class var autosavesInPlace: Bool { false }
+    }
+
     func testEditsMadeDuringAsynchronousSaveAreNotSaved() throws {
+        try checkAsynchronousSave(PausingDocument(type: UTType.plainText.identifier))
+    }
+
+    func testEditsDuringNonInPlaceSaveRemainUnsaved() throws {
+        try checkAsynchronousSave(NonInPlaceDocument(type: UTType.plainText.identifier))
+    }
+
+    func testEditsDuringRecoveryAutosaveStillNeedAutosaving() throws {
+        try checkAsynchronousSave(NonInPlaceDocument(type: UTType.plainText.identifier), operation: .autosaveElsewhereOperation)
+    }
+
+    private func checkAsynchronousSave(_ doc: PausingDocument, operation: NSDocument.SaveOperationType = .saveOperation) throws {
         let url = FileManager.default.temporaryDirectory.appending(path: "\(UUID()).txt")
         defer { try? FileManager.default.removeItem(at: url) }
 
         let type = UTType.plainText.identifier
-        let doc = try PausingDocument(type: type)
         defer { doc.close() }
 
         guard case let .text(buffer) = doc.storage else {
@@ -49,7 +66,7 @@ final class DocumentTests: XCTestCase {
         doc.updateChangeCount(.changeDone)
 
         let saved = expectation(description: "saved")
-        doc.save(to: url, ofType: type, for: .saveOperation) { error in
+        doc.save(to: url, ofType: type, for: operation) { error in
             XCTAssertNil(error)
             saved.fulfill()
         }
@@ -76,14 +93,18 @@ final class DocumentTests: XCTestCase {
         wait(for: [saved], timeout: 10)
         XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), before)
         XCTAssertTrue(doc.isDocumentEdited)
+        XCTAssertTrue(doc.hasUnautosavedChanges)
 
+        // AppKit removes the recovery file after the explicit save.
+        let destination = operation == .autosaveElsewhereOperation ? url.appendingPathExtension("saved.txt") : url
+        defer { try? FileManager.default.removeItem(at: destination) }
         let savedAgain = expectation(description: "saved again")
-        doc.save(to: url, ofType: type, for: .saveOperation) { error in
+        doc.save(to: destination, ofType: type, for: .saveOperation) { error in
             XCTAssertNil(error)
             savedAgain.fulfill()
         }
         wait(for: [savedAgain], timeout: 10)
-        XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), after)
+        XCTAssertEqual(try String(contentsOf: destination, encoding: .utf8), after)
         XCTAssertFalse(doc.isDocumentEdited)
     }
 }
