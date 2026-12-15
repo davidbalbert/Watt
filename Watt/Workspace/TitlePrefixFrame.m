@@ -43,8 +43,9 @@ Class TitlePrefixFrameClass(Class frameClass) {
 
 - (NSRect)_titlebarTitleRect {
     NSRect rect = [super _titlebarTitleRect];
-    NSView *prefix = [(Window *)self.window titlePrefixView];
-    if (!prefix) {
+    Window *window = (Window *)self.window;
+    NSView *prefix = window.titlePrefixView;
+    if (!prefix || !window.representedURL) {
         return rect;
     }
 
@@ -65,6 +66,11 @@ Class TitlePrefixFrameClass(Class frameClass) {
 
     Window *window = (Window *)self.window;
     NSView *prefix = window.titlePrefixView;
+    // Untitled tabs have no native proxy to anchor the folder to.
+    if (!window.representedURL) {
+        [prefix removeFromSuperview];
+        return;
+    }
     NSButton *proxyIcon = [window standardWindowButton:NSWindowDocumentIconButton];
     NSView *titlebarView = proxyIcon.superview;
     // A window without a represented file has no document proxy.

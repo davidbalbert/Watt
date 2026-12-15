@@ -12,7 +12,7 @@ final class WorkspaceWindowControllerTests: XCTestCase {
         folder.workspace = try Workspace(url: folderURL)
         folder.fileURL = folderURL
         let controller = WorkspaceWindowController(workspaceDocument: folder)
-        let document = NSDocument()
+        let document = try Document(type: "public.plain-text")
         document.fileURL = folderURL.appendingPathComponent("Document.swift")
         controller.document = document
         XCTAssertFalse(controller.isWindowLoaded)

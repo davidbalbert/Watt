@@ -1,0 +1,9 @@
+{
+  "colors" : [
+    { "idiom" : "universal", "color" : { "platform" : "osx", "reference" : "controlAccentColor" } },
+    { "idiom" : "universal", "appearances" : [{ "appearance" : "luminosity", "value" : "dark" }], "color" : { "platform" : "osx", "reference" : "controlAccentColor" } },
+    { "idiom" : "universal", "appearances" : [{ "appearance" : "contrast", "value" : "high" }], "color" : { "platform" : "osx", "reference" : "controlAccentColor" } },
+    { "idiom" : "universal", "appearances" : [{ "appearance" : "luminosity", "value" : "dark" }, { "appearance" : "contrast", "value" : "high" }], "color" : { "platform" : "osx", "reference" : "controlAccentColor" } }
+  ],
+  "info" : { "author" : "xcode", "version" : 1 }
+}
