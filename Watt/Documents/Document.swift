@@ -129,6 +129,16 @@ class Document: BaseDocument {
         }
     }
 
+    func refreshSavingPolicy() {
+        // Refresh indicators without changing undo or saved-change counts.
+        willChangeValue(forKey: #keyPath(isDocumentEdited))
+        didChangeValue(forKey: #keyPath(isDocumentEdited))
+        for controller in windowControllers {
+            controller.setDocumentEdited(isDocumentEdited)
+            controller.synchronizeWindowTitleWithDocumentName()
+        }
+    }
+
     // NSDocument updates its window controllers, but does not emit KVO for
     // this computed property. Background tabs need the same edited-state changes.
     // AppKit also calls this before handing a recovered document to the main thread.

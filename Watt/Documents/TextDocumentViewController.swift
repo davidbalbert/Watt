@@ -10,6 +10,8 @@ import Cocoa
 class TextDocumentViewController: DocumentViewController {
     var buffer: Buffer
     private var appearanceObservation: NSKeyValueObservation?
+    private var appliedTheme: Theme.Name?
+    private var appliedDarkAppearance: Bool?
     
     init(buffer: Buffer) {
         self.buffer = buffer
@@ -27,13 +29,37 @@ class TextDocumentViewController: DocumentViewController {
         textView.buffer = buffer
         textView.textContainerInset = NSEdgeInsets(top: 5, left: 0, bottom: 5, right: 0)
         view = scrollView
-        appearanceObservation = textView.observe(\.effectiveAppearance, options: [.initial, .new]) { [weak self] textView, _ in
+        NotificationCenter.default.addObserver(self, selector: #selector(settingsDidChange(_:)),
+                                               name: UserDefaults.didChangeNotification, object: UserDefaults.standard)
+        appearanceObservation = textView.observe(\.effectiveAppearance, options: [.initial, .new]) { [weak self] _, _ in
             MainActor.assumeIsolated {
-                let dark = textView.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-                textView.theme = try! Theme(name: dark ? "Default (Dark)" : "Default (Light)", withExtension: "xccolortheme")
-                guard let self, let editor = self.editor else { return }
-                for pane in editor.panes.values where pane.documentViewController === self { pane.updateSelectedTabChrome() }
+                self?.applySettings()
             }
+        }
+    }
+
+    // UserDefaults can post on a background thread, but editor views must update on main.
+    @objc private nonisolated func settingsDidChange(_ notification: Notification) {
+        if Thread.isMainThread {
+            MainActor.assumeIsolated { applySettings() }
+        } else {
+            Task { @MainActor [weak self] in self?.applySettings() }
+        }
+    }
+
+    private func applySettings() {
+        guard let textView = (view as? NSScrollView)?.documentView as? TextView else { return }
+        let defaults = UserDefaults.standard
+        let font = defaults.editorFont
+        if textView.font != font { textView.font = font }
+        let themeName = defaults.editorTheme
+        let dark = textView.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        if appliedTheme != themeName || appliedDarkAppearance != dark {
+            appliedTheme = themeName
+            appliedDarkAppearance = dark
+            textView.theme = try! Theme(name: themeName, appearance: textView.effectiveAppearance)
+            guard let editor else { return }
+            for pane in editor.panes.values where pane.documentViewController === self { pane.updateSelectedTabChrome() }
         }
     }
 }

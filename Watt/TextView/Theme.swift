@@ -8,6 +8,16 @@
 import Cocoa
 
 struct Theme {
+    enum Name: String, CaseIterable {
+        case `default`
+
+        var displayName: String {
+            switch self {
+            case .default: String(localized: "Default")
+            }
+        }
+    }
+
     enum ThemeError: Error {
         case notFound
         case invalidFormat
@@ -36,6 +46,14 @@ struct Theme {
         lineNumberColor: .secondaryLabelColor,
         markedTextAttributes: AttributedRope.Attributes.backgroundColor(.systemYellow.withSystemEffect(.disabled))
     )
+
+    init(name: Name, appearance: NSAppearance) throws {
+        switch name {
+        case .default:
+            let dark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            try self.init(name: dark ? "Default (Dark)" : "Default (Light)", withExtension: "xccolortheme")
+        }
+    }
 
     init(name: String, withExtension ext: String) throws {
         guard let url = Bundle.main.url(forResource: name, withExtension: ext, subdirectory: "Themes") else {
