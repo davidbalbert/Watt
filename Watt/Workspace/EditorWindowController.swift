@@ -92,6 +92,15 @@ class EditorWindowController: WindowController, NSWindowDelegate, NSUserInterfac
         if tabs.indices.contains(index) { editor.focusedPane.select(tabs[index]) }
     }
 
+    @IBAction func splitRight(_ sender: Any?) { editor.split(editor.focusedPane, edge: .right) }
+    @IBAction func splitDown(_ sender: Any?) { editor.split(editor.focusedPane, edge: .down) }
+    @IBAction func focusSplit(_ sender: NSMenuItem) {
+        if let direction = EditorViewController.Edge(rawValue: sender.tag) { editor.focus(direction: direction) }
+    }
+    @IBAction func closeSplit(_ sender: Any?) {
+        editor.close(editor.focusedPane.tabs)
+    }
+
     func validateUserInterfaceItem(_ item: NSValidatedUserInterfaceItem) -> Bool {
         switch item.action {
         case #selector(selectNextTab(_:)), #selector(selectPreviousTab(_:)):
@@ -99,8 +108,10 @@ class EditorWindowController: WindowController, NSWindowDelegate, NSUserInterfac
         case #selector(selectTabByNumber(_:)):
             let number = (item as? NSMenuItem)?.tag ?? 0
             return number > 0 && number <= editor.focusedPane.tabs.count
-        case #selector(duplicateTab(_:)):
+        case #selector(splitRight(_:)), #selector(splitDown(_:)), #selector(duplicateTab(_:)):
             return editor.focusedTab != nil
+        case #selector(focusSplit(_:)), #selector(closeSplit(_:)):
+            return editor.panes.count > 1
         default: return true
         }
     }

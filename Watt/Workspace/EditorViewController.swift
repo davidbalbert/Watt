@@ -1,13 +1,19 @@
 import Cocoa
 
-final class EditorViewController: NSViewController {
+final class EditorViewController: NSViewController, NSSplitViewDelegate {
+    enum Edge: Int { case left, right, up, down }
+
     private(set) var layout: EditorLayout
     private(set) var panes: [UUID: DocumentPaneViewController]
     private(set) var focusedPane: DocumentPaneViewController
     var tabs: [DocumentTab] { layout.paneIDs.flatMap { panes[$0]?.tabs ?? [] } }
     var focusedTab: DocumentTab? { focusedPane.selectedTab }
     var windowController: EditorWindowController? { view.window?.windowController as? EditorWindowController }
+    private var splitViews: [UUID: EditorSplitView] = [:]
+    private var focusMonitor: Any?
+    private var animation: SplitAnimation?
     private var closingTabs: Set<UUID> = []
+    private var rendering = false
 
     init() {
         let pane = DocumentPaneViewController()
@@ -25,20 +31,41 @@ final class EditorViewController: NSViewController {
         render()
     }
 
-    @discardableResult
-    func open(_ document: Document) -> DocumentTab {
-        if let existing = focusedPane.tabs.first(where: { $0.document === document }) {
-            focusedPane.select(existing)
-            return existing
+    override func viewDidAppear() {
+        super.viewDidAppear()
+        if focusMonitor == nil {
+            focusMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
+                guard let self, event.window === self.view.window else { return event }
+                let point = self.view.convert(event.locationInWindow, from: nil)
+                if let pane = self.panes.values.first(where: { self.view.convert($0.view.bounds, from: $0.view).contains(point) }) {
+                    self.focus(pane, makeFirstResponder: false)
+                }
+                return event
+            }
         }
-        return createTab(for: document)
+    }
+
+    override func viewWillDisappear() {
+        super.viewWillDisappear()
+        if let focusMonitor { NSEvent.removeMonitor(focusMonitor); self.focusMonitor = nil }
     }
 
     @discardableResult
-    func createTab(for document: Document) -> DocumentTab {
+    func open(_ document: Document, in pane: DocumentPaneViewController? = nil) -> DocumentTab {
+        let pane = pane ?? focusedPane
+        if let existing = pane.tabs.first(where: { $0.document === document }) {
+            pane.select(existing)
+            return existing
+        }
+        return createTab(for: document, in: pane)
+    }
+
+    @discardableResult
+    func createTab(for document: Document, in pane: DocumentPaneViewController? = nil) -> DocumentTab {
+        let pane = pane ?? focusedPane
         let tab = DocumentTab(document: document)
-        focusedPane.insert(tab)
-        focusedPane.focusContent()
+        pane.insert(tab)
+        focus(pane)
         return tab
     }
 
@@ -66,9 +93,68 @@ final class EditorViewController: NSViewController {
         }
     }
 
+    func focus(_ pane: DocumentPaneViewController, makeFirstResponder: Bool = true) {
+        if focusedPane !== pane {
+            let previous = focusedPane
+            // Setting the responder below can notify us again for this pane.
+            focusedPane = pane
+            previous.updateSelectedTabChrome()
+            pane.updateSelectedTabChrome()
+            windowController?.synchronizeDocument()
+            changed()
+        }
+        if makeFirstResponder { pane.focusContent() }
+    }
+
     func tabStateDidChange(in pane: DocumentPaneViewController) {
         if pane === focusedPane { windowController?.synchronizeDocument() }
         changed()
+    }
+
+    func focus(direction: Edge) {
+        let origin = view.convert(focusedPane.view.bounds, from: focusedPane.view)
+        // Compare screen geometry, not tree ancestry. First prefer panes whose spans
+        // overlap, then the nearest forward edge and cross-axis distance.
+        let candidates = panes.values.filter { $0 !== focusedPane }.compactMap { pane -> (DocumentPaneViewController, Double)? in
+            let rect = view.convert(pane.view.bounds, from: pane.view)
+            let horizontal = direction == .left || direction == .right
+            let delta = horizontal ? rect.midX - origin.midX : rect.midY - origin.midY
+            let forward = direction == .right || direction == .up
+            guard forward ? delta > 1 : delta < -1 else { return nil }
+            let overlap = horizontal ? min(rect.maxY, origin.maxY) - max(rect.minY, origin.minY) : min(rect.maxX, origin.maxX) - max(rect.minX, origin.minX)
+            let cross = horizontal ? abs(rect.midY - origin.midY) : abs(rect.midX - origin.midX)
+            return (pane, (overlap > 0 ? 0 : 1_000_000) + abs(delta) + cross * 0.25)
+        }
+        if let pane = candidates.min(by: { $0.1 < $1.1 })?.0 { focus(pane) }
+    }
+
+    @discardableResult
+    func split(_ pane: DocumentPaneViewController, edge: Edge, animated: Bool = true) -> DocumentPaneViewController {
+        finishAnimation()
+        let newPane = DocumentPaneViewController()
+        newPane.editor = self
+        panes[newPane.id] = newPane
+        if let selected = pane.selectedTab {
+            newPane.insert(DocumentTab(document: selected.document))
+        }
+        let before = edge == .left || edge == .up
+        let splitID = UUID()
+        let first = EditorLayout.pane(before ? newPane.id : pane.id)
+        let second = EditorLayout.pane(before ? pane.id : newPane.id)
+        let axis: EditorLayout.Axis = edge == .left || edge == .right ? .vertical : .horizontal
+        layout = layout.replacing(pane.id, with: .split(splitID, axis, 0.5, first, second))
+        render()
+        focus(newPane)
+        if animated, let split = splitViews[splitID] { animate(split, from: before ? 0 : 1, to: 0.5) {} }
+        return newPane
+    }
+
+    func close(_ tabs: [DocumentTab]) {
+        Task {
+            for tab in tabs {
+                if await !close(tab) { break }
+            }
+        }
     }
 
     @discardableResult
@@ -90,8 +176,26 @@ final class EditorViewController: NSViewController {
         let removedSelection = pane.selectedTab === tab
         pane.remove(tab)
         tab.detach()
-        if removedSelection { pane.focusContent() }
+        removeEmptyPane(pane)
+        if removedSelection, focusedPane === pane { pane.focusContent() }
         if tabs.isEmpty, windowController?.emptyDocument == nil { view.window?.close() }
+    }
+
+    private func removeEmptyPane(_ pane: DocumentPaneViewController) {
+        guard pane.tabs.isEmpty, panes.count > 1 else { return }
+        finishAnimation()
+        guard let parent = pane.view.superview as? EditorSplitView else { return }
+        let first = parent.subviews.first === pane.view
+        let paneID = pane.id
+        if focusedPane === pane, let next = layout.paneIDs.first(where: { $0 != paneID }) { focus(panes[next]!) }
+        animate(parent, from: parent.ratio, to: first ? 0 : 1) { [weak self] in
+            guard let self else { return }
+            self.layout = self.layout.removing(paneID)!
+            self.panes.removeValue(forKey: paneID)
+            if self.focusedPane === pane { self.focus(self.panes[self.layout.paneIDs[0]]!, makeFirstResponder: false) }
+            self.render()
+            self.focusedPane.focusContent()
+        }
     }
 
     private func location(of tab: DocumentTab) -> (pane: DocumentPaneViewController, index: Int)? {
@@ -103,16 +207,102 @@ final class EditorViewController: NSViewController {
 
     private func render() {
         guard isViewLoaded else { return }
+        rendering = true
+        defer { rendering = false }
+        // Reuse leaf controllers and split views. Only structural changes come here;
+        // selecting a tab never rebuilds the split hierarchy.
+        for pane in panes.values { pane.view.removeFromSuperview() }
+        // Intermediate frames while reparenting aren't user divider changes.
+        for split in splitViews.values {
+            split.delegate = nil
+            split.subviews = []
+            split.removeFromSuperview()
+        }
         children = []
-        addChild(focusedPane)
-        let root: NSView = focusedPane.view
+        var used: Set<UUID> = []
+        func makeView(_ node: EditorLayout) -> NSView {
+            switch node {
+            case .pane(let id):
+                let pane = panes[id]!
+                addChild(pane)
+                return pane.view
+            case .split(let id, let axis, let ratio, let first, let second):
+                used.insert(id)
+                let split = splitViews[id] ?? EditorSplitView(id: id)
+                splitViews[id] = split
+                split.isVertical = axis == .vertical
+                split.ratio = ratio
+                for child in [makeView(first), makeView(second)] {
+                    // NSSplitView supplies edge/stack constraints. Autoresizing
+                    // constraints would also pin the child's old frame mid-animation.
+                    child.translatesAutoresizingMaskIntoConstraints = false
+                    split.addArrangedSubview(child)
+                }
+                split.delegate = self
+                return split
+            }
+        }
+        let root = makeView(layout)
+        splitViews = splitViews.filter { used.contains($0.key) }
         view.subviews = [root]
         root.translatesAutoresizingMaskIntoConstraints = true
         root.frame = view.bounds
         root.autoresizingMask = [.width, .height]
         root.layoutSubtreeIfNeeded()
+        func positionDividers(_ node: EditorLayout) {
+            guard case .split(let id, _, let ratio, let first, let second) = node,
+                  let split = splitViews[id] else { return }
+            split.setDividerRatio(ratio)
+            split.layoutSubtreeIfNeeded()
+            positionDividers(first)
+            positionDividers(second)
+        }
+        positionDividers(layout)
         changed()
     }
+
+    func splitView(_ splitView: NSSplitView, effectiveRect proposedEffectiveRect: NSRect, forDrawnRect drawnRect: NSRect, ofDividerAt dividerIndex: Int) -> NSRect {
+        drawnRect.insetBy(dx: splitView.isVertical ? -7.5 : 0, dy: splitView.isVertical ? 0 : -7.5)
+    }
+
+    func splitView(_ splitView: NSSplitView, constrainMinCoordinate proposedMinimumPosition: CGFloat, ofSubviewAt dividerIndex: Int) -> CGFloat { proposedMinimumPosition + 100 }
+    func splitView(_ splitView: NSSplitView, constrainMaxCoordinate proposedMaximumPosition: CGFloat, ofSubviewAt dividerIndex: Int) -> CGFloat { proposedMaximumPosition - 100 }
+
+    func splitViewDidResizeSubviews(_ notification: Notification) {
+        guard !rendering, let split = notification.object as? EditorSplitView, split.subviews.count == 2 else { return }
+        let length = (split.isVertical ? split.bounds.width : split.bounds.height) - split.dividerThickness
+        guard length > 0 else { return }
+        let first = split.subviews[0].frame
+        split.ratio = (split.isVertical ? first.width : first.height) / length
+        if animation == nil { layout.setRatio(split.ratio, for: split.id); changed() }
+    }
+
+    func splitView(_ splitView: NSSplitView, resizeSubviewsWithOldSize oldSize: NSSize) {
+        guard let split = splitView as? EditorSplitView else { return }
+        let desiredRatio = split.ratio
+        split.adjustSubviews()
+        split.setDividerRatio(desiredRatio)
+    }
+
+    private func animate(_ split: EditorSplitView, from start: Double, to end: Double, completion: @escaping () -> Void) {
+        finishAnimation()
+        func set(_ fraction: Double) {
+            split.setDividerRatio(fraction)
+        }
+        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { set(end); completion(); return }
+        set(start)
+        let animation = SplitAnimation { progress in set(start + (end - start) * progress) } completion: { [weak self] in
+            self?.animation = nil
+            set(end)
+            self?.layout.setRatio(end, for: split.id)
+            completion()
+            self?.changed()
+        }
+        self.animation = animation
+        animation.start()
+    }
+
+    private func finishAnimation() { animation?.finish() }
 
     private func changed() { view.window?.invalidateRestorableState() }
 
@@ -125,12 +315,9 @@ final class EditorViewController: NSViewController {
             item.isEnabled = enabled
             menu.addItem(item)
         }
-        func close(_ tabs: [DocumentTab]) {
-            Task { for tab in tabs { if await !self.close(tab) { break } } }
-        }
-        item(String(localized: "Close Tab")) { close([tab]) }
-        item(String(localized: "Close Other Tabs"), enabled: pane.tabs.count > 1) { close(pane.tabs.filter { $0 !== tab }) }
-        item(String(localized: "Close Tabs to the Right"), enabled: index + 1 < pane.tabs.count) { close(Array(pane.tabs.dropFirst(index + 1))) }
+        item(String(localized: "Close Tab")) { self.close([tab]) }
+        item(String(localized: "Close Other Tabs"), enabled: pane.tabs.count > 1) { self.close(pane.tabs.filter { $0 !== tab }) }
+        item(String(localized: "Close Tabs to the Right"), enabled: index + 1 < pane.tabs.count) { self.close(Array(pane.tabs.dropFirst(index + 1))) }
         menu.addItem(.separator())
         item(String(localized: "Reveal in Finder"), enabled: tab.document.fileURL != nil) {
             if let url = tab.document.fileURL { NSWorkspace.shared.activateFileViewerSelecting([url]) }
@@ -151,6 +338,9 @@ final class EditorViewController: NSViewController {
             pane.select(tab)
             tab.document.move(nil)
         }
+        menu.addItem(.separator())
+        item(String(localized: "Split Right")) { pane.select(tab); self.split(pane, edge: .right) }
+        item(String(localized: "Split Down")) { pane.select(tab); self.split(pane, edge: .down) }
         return menu
     }
 
@@ -273,4 +463,56 @@ private final class TabMenuItem: NSMenuItem {
     }
     required init(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     @objc private func invoke() { handler() }
+}
+
+private final class EditorSplitView: NSSplitView {
+    let id: UUID
+    var ratio: Double = 0.5
+
+    init(id: UUID) {
+        self.id = id
+        super.init(frame: .zero)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override var isFlipped: Bool { true }
+    override var dividerThickness: CGFloat { 1 / (window?.backingScaleFactor ?? 2) }
+
+    override func drawDivider(in rect: NSRect) {
+        NSColor.editorDivider.setFill()
+        rect.fill()
+    }
+
+    func setDividerRatio(_ ratio: Double) {
+        self.ratio = ratio
+        guard subviews.count == 2 else { return }
+        let available = max(0, (isVertical ? bounds.width : bounds.height) - dividerThickness)
+        let scale = window?.backingScaleFactor ?? 2
+        setPosition((available * ratio * scale).rounded() / scale, ofDividerAt: 0)
+    }
+}
+
+// Animate actual split geometry so soft-wrapped text reflows on every frame.
+// Layer transforms would stretch cached text and expose blank strips.
+private final class SplitAnimation: NSAnimation, NSAnimationDelegate {
+    private let tick: (Double) -> Void
+    private var completion: (() -> Void)?
+    init(tick: @escaping (Double) -> Void, completion: @escaping () -> Void) {
+        self.tick = tick
+        self.completion = completion
+        super.init(duration: 0.15, animationCurve: .easeInOut)
+        animationBlockingMode = .nonblocking
+        frameRate = 60
+        delegate = self
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    override var currentProgress: NSAnimation.Progress { didSet { tick(Double(currentValue)) } }
+    func animationDidEnd(_ animation: NSAnimation) { finish() }
+    func finish() {
+        stop()
+        let completion = completion
+        self.completion = nil
+        completion?()
+    }
 }
