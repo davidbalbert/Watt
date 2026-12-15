@@ -88,6 +88,44 @@ final class EditorTests: XCTestCase {
         XCTAssertEqual(visibleTabs(), scrolledTabs)
     }
 
+    func testTabDropRejectsAnEmptySplitAndTransfersTheViewBetweenWindows() throws {
+        let document = try document()
+        let first = EditorWindowController()
+        let second = EditorWindowController()
+        document.addWindowController(first)
+        document.addWindowController(second)
+        first.loadWindowIfNeeded()
+        second.loadWindowIfNeeded()
+        defer { second.window?.close() }
+
+        let origin = first.editor.focusedPane
+        let tab = try XCTUnwrap(origin.selectedTab)
+        let text = try XCTUnwrap((tab.controller.view as? NSScrollView)?.documentView as? TextView)
+        text.selection = Selection(caretAt: text.buffer.endIndex, affinity: .upstream, granularity: .character)
+        let source = DocumentTabView(tab: tab, pane: origin)
+        XCTAssertFalse(origin.drop(source, edge: .left))
+        XCTAssertEqual(first.editor.panes.count, 1)
+        let target = second.editor.focusedPane
+        XCTAssertTrue(target.drop(source, at: 0))
+        XCTAssertTrue(target.tabs.first === tab)
+        XCTAssertTrue(tab.controller.editor === second.editor)
+        XCTAssertNil(first.editor.tabMenu(for: tab))
+        XCTAssertNotNil(second.editor.tabMenu(for: tab))
+        XCTAssertEqual(document.documentViewControllers.count, 2)
+        XCTAssertFalse(target.drop(source, edge: .right), "The old source no longer owns this tab")
+        XCTAssertEqual(second.editor.panes.count, 1)
+
+        let moved = DocumentTabView(tab: tab, pane: target)
+        XCTAssertTrue(target.drop(moved, at: 2))
+        XCTAssertEqual(target.tabs.count, 2)
+        XCTAssertTrue(target.tabs.last === tab)
+        XCTAssertTrue(target.drop(moved, edge: .right))
+        XCTAssertEqual(second.editor.panes.count, 2)
+        XCTAssertTrue(second.editor.focusedTab === tab)
+        XCTAssertTrue(tab.controller.view === text.enclosingScrollView)
+        XCTAssertEqual(text.selection.head, text.buffer.endIndex)
+    }
+
     func testEnlargingWindowRevealsClippedTabs() throws {
         let document = try document()
         let controller = EditorWindowController()

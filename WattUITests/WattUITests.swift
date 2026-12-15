@@ -99,6 +99,25 @@ final class WattUITests: XCTestCase {
     }
 
     @MainActor
+    func testMoveTabToNewWindow() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-ApplePersistenceIgnoreState", "YES"]
+        app.launch()
+        let window = app.windows.firstMatch
+        XCTAssertTrue(window.waitForExistence(timeout: 5))
+        let firstName = window.radioButtons.firstMatch.label
+        app.typeKey("t", modifierFlags: .command)
+        let tab = window.radioButtons[firstName]
+        tab.rightClick()
+        tab.menuItems["Move Tab to New Window"].click()
+        XCTAssertEqual(app.windows.count, 2)
+        XCTAssertEqual(app.windows.containing(.radioButton, identifier: firstName).firstMatch.radioButtons.count, 1)
+        app.typeKey("w", modifierFlags: [.command, .shift])
+        app.typeKey("w", modifierFlags: [.command, .shift])
+        XCTAssertEqual(app.windows.count, 0)
+    }
+
+    @MainActor
     func testLeadingCloseControlClosesHoveredTab() throws {
         let app = XCUIApplication()
         app.launchArguments = ["-ApplePersistenceIgnoreState", "YES"]
@@ -142,23 +161,29 @@ final class WattUITests: XCTestCase {
         XCTAssertTrue(close.waitForExistence(timeout: 2))
         XCTAssertGreaterThan(close.frame.midX, first.frame.midX)
 
+        // Drop the original first tab on the leading half of the third.
+        first.coordinate(withNormalizedOffset: CGVector(dx: 0.35, dy: 0.5)).click(forDuration: 0.2,
+            thenDragTo: third.coordinate(withNormalizedOffset: CGVector(dx: 0.75, dy: 0.5)))
+        XCTAssertGreaterThan(second.frame.midX, first.frame.midX)
+        XCTAssertGreaterThan(first.frame.midX, third.frame.midX)
+
         for _ in 0..<12 { app.typeKey("t", modifierFlags: .command) }
-        XCTAssertFalse(first.isHittable)
+        XCTAssertFalse(second.isHittable)
         overflow.click()
-        app.menuItems[first.label].click()
-        XCTAssertTrue(first.isHittable)
-        XCTAssertEqual(first.value as? Int, 1)
+        app.menuItems[second.label].click()
+        XCTAssertTrue(second.isHittable)
+        XCTAssertEqual(second.value as? Int, 1)
         // Keep the pointer fixed after the leading tab scrolls out of view.
         let scrollPoint = window.coordinate(withNormalizedOffset: .zero).withOffset(
-            CGVector(dx: first.frame.midX - window.frame.minX, dy: first.frame.midY - window.frame.minY))
+            CGVector(dx: second.frame.midX - window.frame.minX, dy: second.frame.midY - window.frame.minY))
         scrollPoint.scroll(byDeltaX: 60, deltaY: 0)
-        XCTAssertFalse(first.isHittable)
+        XCTAssertFalse(second.isHittable)
         scrollPoint.scroll(byDeltaX: -60, deltaY: 0)
-        XCTAssertTrue(first.isHittable)
+        XCTAssertTrue(second.isHittable)
 
-        first.hover()
-        first.buttons["Close Tab"].click()
-        XCTAssertFalse(first.exists)
+        second.hover()
+        second.buttons["Close Tab"].click()
+        XCTAssertFalse(second.exists)
         app.terminate()
     }
 
