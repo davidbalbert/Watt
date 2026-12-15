@@ -21,6 +21,10 @@ class Document: BaseDocument {
     // Shared by window snapshots so an untitled document split across windows
     // restores as one buffer, rather than several independent copies.
     var editorRestorationID = UUID()
+    static var discardedEditorRestorationIDs: Set<String> {
+        get { Set(UserDefaults.standard.stringArray(forKey: "discardedEditorRestorationIDs") ?? []) }
+        set { UserDefaults.standard.set(Array(newValue), forKey: "discardedEditorRestorationIDs") }
+    }
     private var restoredUntitledVersions: Set<SHA256.Digest> = []
 
     func restoreUntitledContents(_ data: Data, recoveryURL: URL? = nil) {
@@ -78,12 +82,83 @@ class Document: BaseDocument {
     }
 
     override class var autosavesInPlace: Bool {
-        true
+        UserDefaults.standard.autosaveMode == .inPlace
+    }
+
+    override func autosave(withImplicitCancellability autosavingIsImplicitlyCancellable: Bool, completionHandler: @escaping (Error?) -> Void) {
+        guard UserDefaults.standard.autosaveMode != .manual else {
+            completionHandler(nil)
+            return
+        }
+        if !Self.autosavesInPlace, let fileURL, !isDraft, autosavedContentsFileURL == nil, hasUnautosavedChanges {
+            do {
+                let fileManager = FileManager.default
+                let applicationSupport = try fileManager.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+                let directory = applicationSupport
+                    .appendingPathComponent(Bundle.main.bundleIdentifier!, isDirectory: true)
+                    .appendingPathComponent("Autosaves", isDirectory: true)
+                try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
+                // Keep AppKit's recovery and cleanup bookkeeping, but never put
+                // recovery copies beside source files where build tools see them.
+                let ext = fileNameExtension(forType: autosavingFileType ?? fileType ?? "public.plain-text", saveOperation: .autosaveElsewhereOperation) ?? "txt"
+                let suffix = "-\(UUID().uuidString).\(ext)"
+                var remainingBytes = Int(NAME_MAX) - suffix.utf8.count
+                let stem = fileURL.deletingPathExtension().lastPathComponent.prefix { character in
+                    remainingBytes -= character.utf8.count
+                    return remainingBytes >= 0
+                }
+                autosavedContentsFileURL = directory.appendingPathComponent("\(stem)\(suffix)")
+            } catch {
+                completionHandler(error)
+                return
+            }
+        }
+        super.autosave(withImplicitCancellability: autosavingIsImplicitlyCancellable, completionHandler: completionHandler)
+    }
+
+    // When autosavesInPlace is false, AppKit finishes even an asynchronous
+    // save with .changeCleared or .changeAutosaved. Apply that change only
+    // to the edits included in the write, as AppKit does for in-place saves.
+    private var pendingSave: (token: Any, operation: NSDocument.SaveOperationType)?
+
+    override func save(to url: URL, ofType typeName: String, for saveOperation: NSDocument.SaveOperationType, completionHandler: @escaping (Error?) -> Void) {
+        super.save(to: url, ofType: typeName, for: saveOperation) { error in
+            // Failed writes never call updateChangeCount.
+            self.pendingSave = nil
+            completionHandler(error)
+        }
+    }
+
+    // NSDocument updates its window controllers, but does not emit KVO for
+    // this computed property. Background tabs need the same edited-state changes.
+    // AppKit also calls this before handing a recovered document to the main thread.
+    override nonisolated func updateChangeCount(_ change: NSDocument.ChangeType) {
+        unsafe MainActor.unsafeIgnoreActorIsolation {
+            if change == .changeCleared || change == .changeAutosaved, let pendingSave {
+                self.pendingSave = nil
+                updateChangeCount(withToken: pendingSave.token, for: pendingSave.operation)
+                return
+            }
+            willChangeValue(forKey: #keyPath(isDocumentEdited))
+            super.updateChangeCount(change)
+            didChangeValue(forKey: #keyPath(isDocumentEdited))
+        }
+    }
+
+    override func updateChangeCount(withToken token: Any, for saveOperation: NSDocument.SaveOperationType) {
+        willChangeValue(forKey: #keyPath(isDocumentEdited))
+        super.updateChangeCount(withToken: token, for: saveOperation)
+        didChangeValue(forKey: #keyPath(isDocumentEdited))
     }
 
     // See write(to:ofType:) and https://download.developer.apple.com/videos/wwdc_2011__hd/session_107__autosave_and_versions_in_mac_os_x_10.7_lion.m4v
     override func canAsynchronouslyWrite(to url: URL, ofType typeName: String, for saveOperation: NSDocument.SaveOperationType) -> Bool {
-        true
+        // AppKit serializes writes here. A second save request can arrive
+        // while the previous write still needs its token.
+        if !Self.autosavesInPlace && saveOperation != .saveToOperation {
+            pendingSave = (changeCountToken(for: saveOperation), saveOperation)
+        }
+        return true
     }
 
     convenience init(type typeName: String) throws {
@@ -339,6 +414,11 @@ class Document: BaseDocument {
     }
 
     override func close() {
+        // AppKit can encode windows before showing the quit prompt. Closing an
+        // edited untitled document discards it, even if that snapshot survives.
+        if !Self.autosavesInPlace, fileURL == nil, isDocumentEdited {
+            Self.discardedEditorRestorationIDs.insert(editorRestorationID.uuidString)
+        }
         for vc in documentViewControllers {
             if let editor = vc.editor, let tab = editor.tabs.first(where: { $0.controller === vc }) {
                 editor.remove(tab)

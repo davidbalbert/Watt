@@ -8,11 +8,27 @@
 import Foundation
 
 extension UserDefaults {
+    enum AutosaveMode: String {
+        case manual
+        case recovery
+        case inPlace
+    }
+
     enum Keys {
         static let textInsertionPointBlinkPeriodOn = "NSTextInsertionPointBlinkPeriodOn"
         static let textInsertionPointBlinkPeriodOff = "NSTextInsertionPointBlinkPeriodOff"
         static let workspaceBrowserAnimationsEnabled = "workspaceBrowserAnimationsEnabled"
         static let showHiddenFiles = "showHiddenFiles"
+        static let autosaveMode = "autosaveMode"
+    }
+
+    var autosaveMode: AutosaveMode {
+        get {
+            string(forKey: Keys.autosaveMode).flatMap(AutosaveMode.init(rawValue:)) ?? .inPlace
+        }
+        set {
+            set(newValue.rawValue, forKey: Keys.autosaveMode)
+        }
     }
 
     @objc var textInsertionPointBlinkPeriodOn: TimeInterval {
