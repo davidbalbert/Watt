@@ -72,6 +72,17 @@ final class LayoutManagerTests: XCTestCase {
         XCTAssertEqual(fragHeight, line.lineFragments[0].typographicBounds.height)
     }
 
+    func testRTLTrailingSpaceIsInsideTheLineFragment() throws {
+        let layout = makeLayoutManager("مرحبا ")
+        let buffer = layout.buffer
+        let fragment = try XCTUnwrap(layout.line(containing: buffer.startIndex).lineFragments.first)
+        let space = buffer.index(before: buffer.endIndex)
+
+        XCTAssertEqual(fragment.caretOffset(forUTF16OffsetInLine: 5), charWidth, accuracy: 0.001)
+        XCTAssertEqual(try XCTUnwrap(layout.caretRect(for: buffer.endIndex, affinity: .upstream)).minX, 0, accuracy: 0.001)
+        XCTAssertEqual(layout.index(for: CGPoint(x: charWidth * 0.75, y: 0), inLineFragment: fragment), space)
+    }
+
     // MARK: Editing + invalidating
 
     func testYOffsetAfterSplittingLine() {
