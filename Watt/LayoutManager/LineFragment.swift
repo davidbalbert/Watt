@@ -36,7 +36,7 @@ struct LineFragment {
     // Width and height can both be ractional
     let typographicBounds: CGRect
 
-    // The left corner of the line fragment's baseline,
+    // The Core Text origin on the line fragment's baseline,
     // relative to typographicBounds. This assumes a
     // flipped coordinate space with (0, 0) at the
     // top left corner of typographicBounds.
@@ -52,7 +52,6 @@ struct LineFragment {
     // glyphOrigin.y should be rounded.
     //
     // Invariants:
-    // - glyphOrigin.x == typographicBounds.minX == 0
     // - glyphOrigin.y > 0.
     let glyphOrigin: CGPoint
 
@@ -108,7 +107,7 @@ struct LineFragment {
             return 0
         }
 
-        let i = CTLineGetStringIndexForPosition(ctLine, point)
+        let i = CTLineGetStringIndexForPosition(ctLine, CGPoint(x: point.x - glyphOrigin.x, y: point.y))
         if i == kCFNotFound {
             return nil
         }
@@ -117,6 +116,6 @@ struct LineFragment {
     }
 
     func caretOffset(forUTF16OffsetInLine offsetInLine: Int) -> CGFloat {
-        CTLineGetOffsetForStringIndex(ctLine, offsetInLine, nil)
+        CTLineGetOffsetForStringIndex(ctLine, offsetInLine, nil) + glyphOrigin.x
     }
 }
