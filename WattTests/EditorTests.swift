@@ -45,6 +45,49 @@ final class EditorTests: XCTestCase {
         XCTAssertEqual(secondText.selection.head, secondText.buffer.endIndex)
     }
 
+    func testFocusingAndSelectingInAnotherPanePreservesTabScroll() throws {
+        let document = try document()
+        let controller = EditorWindowController()
+        document.addWindowController(controller)
+        let window = try XCTUnwrap(controller.window)
+        defer { window.close() }
+        window.setContentSize(NSSize(width: 800, height: 500))
+        controller.showWindow(nil)
+        let editor = controller.editor
+        let left = editor.focusedPane
+        for _ in 0..<7 { editor.createTab(for: document) }
+        let right = editor.split(left, edge: .right, animated: false)
+        let rightTab = try XCTUnwrap(right.selectedTab)
+        let otherDocument = try self.document("other\n")
+        editor.open(otherDocument, in: right)
+        editor.focus(left)
+        window.displayIfNeeded()
+
+        func tabViews(in view: NSView) -> [DocumentTabView] {
+            if let tab = view as? DocumentTabView { return [tab] }
+            return view.subviews.flatMap(tabViews)
+        }
+        let tabs = tabViews(in: left.view)
+        let strip = try XCTUnwrap(tabs.last?.superview)
+        func visibleTabs() -> [UUID] {
+            tabs.filter { $0.frame.intersects(strip.visibleRect) }.map(\.tab.id)
+        }
+        left.scrollTabs(by: -left.tabs.count)
+        window.displayIfNeeded()
+        let scrolledTabs = visibleTabs()
+        XCTAssertEqual(scrolledTabs.first, left.tabs.first?.id)
+        XCTAssertFalse(scrolledTabs.contains(try XCTUnwrap(left.selectedTab).id))
+
+        let rightText = try XCTUnwrap((right.documentViewController?.view as? NSScrollView)?.documentView)
+        XCTAssertTrue(window.makeFirstResponder(rightText))
+        XCTAssertTrue(editor.focusedPane === right)
+        XCTAssertEqual(visibleTabs(), scrolledTabs)
+        editor.select(rightTab)
+        XCTAssertTrue(editor.focusedTab === rightTab)
+        XCTAssertTrue(controller.document === document)
+        XCTAssertEqual(visibleTabs(), scrolledTabs)
+    }
+
     func testEnlargingWindowRevealsClippedTabs() throws {
         let document = try document()
         let controller = EditorWindowController()
@@ -66,6 +109,53 @@ final class EditorTests: XCTestCase {
         controller.window?.setContentSize(NSSize(width: 800, height: 400))
         controller.window?.displayIfNeeded()
         XCTAssertTrue(viewport.bounds.contains(first.convert(first.bounds, to: viewport)))
+    }
+
+    func testNestedSplitsPreserveResizedPaneGeometryAndFocusByDirection() throws {
+        let document = try document()
+        let controller = EditorWindowController()
+        document.addWindowController(controller)
+        controller.loadWindowIfNeeded()
+        let window = try XCTUnwrap(controller.window)
+        defer { window.close() }
+        window.setContentSize(NSSize(width: 1200, height: 800))
+        controller.showWindow(nil)
+        let editor = controller.editor
+        let left = editor.focusedPane
+        let right = editor.split(left, edge: .right, animated: false)
+        let rightTab = try XCTUnwrap(right.selectedTab)
+        XCTAssertTrue(rightTab.document === document)
+        XCTAssertFalse(rightTab === left.selectedTab)
+        window.displayIfNeeded()
+        let split = try XCTUnwrap(left.view.superview as? NSSplitView)
+        split.setPosition(360, ofDividerAt: 0)
+        let width = left.view.frame.width
+        XCTAssertEqual(width, 360, accuracy: 1)
+        let lowerRight = editor.split(right, edge: .down, animated: false)
+        let lowerLeft = editor.split(left, edge: .down, animated: false)
+        window.displayIfNeeded()
+        for pane in [left, lowerLeft] { XCTAssertEqual(pane.view.frame.width, width, accuracy: 1) }
+        XCTAssertEqual(right.view.frame.width, lowerRight.view.frame.width, accuracy: 1)
+        XCTAssertEqual(left.view.frame.height, lowerLeft.view.frame.height, accuracy: 1)
+        XCTAssertEqual(right.view.frame.height, lowerRight.view.frame.height, accuracy: 1)
+        let ratio = width / (editor.view.bounds.width - split.dividerThickness)
+        window.setContentSize(NSSize(width: 1000, height: 700))
+        window.displayIfNeeded()
+        XCTAssertEqual(left.view.frame.width, (editor.view.bounds.width - split.dividerThickness) * ratio, accuracy: 1)
+        for pane in [left, right, lowerLeft, lowerRight] {
+            XCTAssertEqual(pane.view.frame.height, (editor.view.bounds.height - split.dividerThickness) / 2, accuracy: 1)
+        }
+        window.appearance = NSAppearance(named: .darkAqua)
+        window.contentView?.layoutSubtreeIfNeeded()
+        window.displayIfNeeded()
+        for pane in [left, right, lowerLeft, lowerRight] {
+            XCTAssertEqual(pane.view.frame.height, (editor.view.bounds.height - split.dividerThickness) / 2, accuracy: 1)
+        }
+        let other = try self.document()
+        editor.open(other, in: lowerRight)
+        editor.focus(direction: .left)
+        XCTAssertTrue(editor.focusedPane === lowerLeft)
+        XCTAssertTrue(controller.document === document)
     }
 
     func testReselectingHiddenTabAfterEditingItsDocument() throws {
@@ -128,29 +218,29 @@ final class EditorTests: XCTestCase {
         XCTAssertEqual(second.documentViewControllers.count, 1)
     }
 
-    func testRestorationPreservesTabOrderSelectionAndSharedUnsavedDocument() async throws {
+    func testRestorationPreservesTreeTabOrderSelectionAndSharedUnsavedDocument() async throws {
         let editor = EditorViewController()
-        let shared = try document("unsaved αβ\n")
-        let first = editor.open(shared)
-        editor.open(try document("another document\n"))
-        editor.createTab(for: shared)
-        let pane = editor.focusedPane
-        pane.select(first)
+        editor.open(try document("unsaved αβ\n"))
+        let left = editor.focusedPane
+        let right = editor.split(left, edge: .right, animated: false)
+        editor.open(try document("another document\n"), in: right)
+        let lower = editor.split(right, edge: .down, animated: false)
+        editor.focus(left)
         let snapshot = editor.snapshot()
         let data = try JSONEncoder().encode(snapshot)
         let restored = EditorViewController()
         await restored.restore(try JSONDecoder().decode(EditorViewController.Snapshot.self, from: data))
-        XCTAssertEqual(restored.layout, .pane(pane.id))
-        XCTAssertEqual(restored.focusedPane.id, pane.id)
-        XCTAssertEqual(restored.focusedPane.tabs.map(\.id), pane.tabs.map(\.id))
-        XCTAssertEqual(restored.focusedTab?.id, first.id)
-        let a = try XCTUnwrap(restored.focusedTab?.document)
-        let b = try XCTUnwrap(restored.focusedPane.tabs.last?.document)
+        XCTAssertEqual(restored.layout, editor.layout)
+        XCTAssertEqual(restored.focusedPane.id, left.id)
+        XCTAssertEqual(restored.panes[right.id]?.tabs.map(\.id), right.tabs.map(\.id))
+        XCTAssertEqual(restored.panes[lower.id]?.selectedTab?.id, lower.selectedTab?.id)
+        let a = try XCTUnwrap(restored.panes[left.id]?.selectedTab?.document)
+        let b = try XCTUnwrap(restored.panes[right.id]?.tabs.first?.document)
         XCTAssertTrue(a === b)
         if case .text(let buffer) = a.storage { XCTAssertEqual(String(buffer.text), "unsaved αβ\n") }
         else { XCTFail("Restored text document has no buffer") }
         let otherWindow = EditorViewController()
-        otherWindow.open(shared)
+        otherWindow.open(try XCTUnwrap(left.selectedTab).document)
         let restoredOtherWindow = EditorViewController()
         await restoredOtherWindow.restore(otherWindow.snapshot())
         XCTAssertTrue(restoredOtherWindow.focusedTab?.document === a)
@@ -332,5 +422,15 @@ final class EditorTests: XCTestCase {
         XCTAssertFalse(windows[0] === windows[1])
         XCTAssertEqual(document.documentViewControllers.count, 2)
         XCTAssertEqual(windows.map { $0.identifier?.rawValue }, ["EditorWindow first", "EditorWindow second"])
+    }
+
+    func testRemovingNestedPaneCollapsesOnlyItsParentAndPreservesRatios() throws {
+        let a = UUID(), b = UUID(), c = UUID(), root = UUID(), nested = UUID()
+        var tree = EditorLayout.split(root, .vertical, 0.3, .pane(a), .split(nested, .horizontal, 0.65, .pane(b), .pane(c)))
+        tree.setRatio(0.72, for: nested)
+        let encoded = try JSONEncoder().encode(tree)
+        XCTAssertEqual(try JSONDecoder().decode(EditorLayout.self, from: encoded), tree)
+        XCTAssertEqual(tree.removing(b), .split(root, .vertical, 0.3, .pane(a), .pane(c)))
+        XCTAssertEqual(tree.removing(a), .split(nested, .horizontal, 0.72, .pane(b), .pane(c)))
     }
 }

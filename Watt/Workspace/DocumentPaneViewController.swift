@@ -45,22 +45,22 @@ final class DocumentPaneViewController: NSViewController, NSMenuDelegate {
         addChild(content)
         for child in [tabViewport, overflowButton, content.view] {
             child.translatesAutoresizingMaskIntoConstraints = false
-            root.addSubview(child)
+            root.contentView.addSubview(child)
         }
         viewportWidth = tabViewport.widthAnchor.constraint(equalToConstant: 0)
         NSLayoutConstraint.activate([
-            tabViewport.leadingAnchor.constraint(equalTo: root.leadingAnchor),
-            tabViewport.topAnchor.constraint(equalTo: root.topAnchor),
+            tabViewport.leadingAnchor.constraint(equalTo: root.contentView.leadingAnchor),
+            tabViewport.topAnchor.constraint(equalTo: root.contentView.topAnchor),
             tabViewport.heightAnchor.constraint(equalToConstant: DocumentTabView.height),
             viewportWidth,
-            overflowButton.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            overflowButton.trailingAnchor.constraint(equalTo: root.contentView.trailingAnchor),
             overflowButton.topAnchor.constraint(equalTo: tabViewport.topAnchor),
             overflowButton.bottomAnchor.constraint(equalTo: tabViewport.bottomAnchor),
             overflowButton.widthAnchor.constraint(equalToConstant: 36),
             content.view.topAnchor.constraint(equalTo: tabViewport.bottomAnchor),
-            content.view.leadingAnchor.constraint(equalTo: root.leadingAnchor),
-            content.view.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            content.view.bottomAnchor.constraint(equalTo: root.bottomAnchor)
+            content.view.leadingAnchor.constraint(equalTo: root.contentView.leadingAnchor),
+            content.view.trailingAnchor.constraint(equalTo: root.contentView.trailingAnchor),
+            content.view.bottomAnchor.constraint(equalTo: root.contentView.bottomAnchor)
         ])
         reconcileTabs()
     }
@@ -95,7 +95,7 @@ final class DocumentPaneViewController: NSViewController, NSMenuDelegate {
             }
         }
         if isViewLoaded { layoutTabs(revealSelection: true) }
-        if focus { focusContent() }
+        if focus { editor?.focus(self) }
     }
 
     func updateSelectedTabChrome() { tabViews.first { $0.tab === selectedTab }?.update() }
@@ -231,7 +231,18 @@ private final class TabStripView: NSView {
 
 private final class PaneView: NSView {
     weak var pane: DocumentPaneViewController?
+    let contentView = NSView()
     override var isFlipped: Bool { true }
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        contentView.frame = bounds
+        addSubview(contentView)
+        wantsLayer = true
+        layer?.masksToBounds = true
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
@@ -245,5 +256,11 @@ private final class PaneView: NSView {
         let pixel = 1 / (window?.backingScaleFactor ?? 2)
         NSColor.editorSeparator.setFill()
         NSRect(x: 0, y: DocumentTabView.height - pixel, width: bounds.width, height: pixel).fill()
+    }
+
+    override func resizeSubviews(withOldSize oldSize: NSSize) {
+        // Below the minimum pane size, animate clipping instead of asking AppKit
+        // to fit a tab strip and a scroll view into a zero-sized rectangle.
+        contentView.frame = NSRect(x: 0, y: 0, width: max(100, bounds.width), height: max(100, bounds.height))
     }
 }
