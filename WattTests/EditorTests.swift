@@ -88,6 +88,158 @@ final class EditorTests: XCTestCase {
         XCTAssertEqual(visibleTabs(), scrolledTabs)
     }
 
+    private final class Drag: NSObject, NSDraggingInfo {
+        var draggingLocation = NSPoint.zero
+        let draggingPasteboard = NSPasteboard.withUniqueName()
+        var draggingSource: Any?
+        var draggingDestinationWindow: NSWindow?
+        var draggingSourceOperationMask: NSDragOperation = .copy
+        var draggedImageLocation = NSPoint.zero
+        var draggedImage: NSImage?
+        var draggingSequenceNumber = 1
+        var draggingFormation: NSDraggingFormation = .none
+        var animatesToDestination = false
+        var numberOfValidItemsForDrop = 1
+        var springLoadingHighlight: NSSpringLoadingHighlight = .none
+        func slideDraggedImage(to screenPoint: NSPoint) {}
+        func resetSpringLoading() {}
+        func enumerateDraggingItems(options: NSDraggingItemEnumerationOptions, for view: NSView?, classes: [AnyClass],
+                                    searchOptions: [NSPasteboard.ReadingOptionKey: Any],
+                                    using block: (NSDraggingItem, Int, UnsafeMutablePointer<ObjCBool>) -> Void) {}
+    }
+
+    func testTabStripDrops() async throws {
+        let controller = EditorWindowController()
+        let window = try XCTUnwrap(controller.window)
+        defer { window.close() }
+        window.setContentSize(NSSize(width: 800, height: 500))
+        controller.showWindow(nil)
+        let editor = controller.editor
+        let pane = editor.focusedPane
+        let document = try document()
+        let first = editor.open(document)
+        let last = editor.createTab(for: document)
+        window.displayIfNeeded()
+        func findTab(_ view: NSView) -> DocumentTabView? {
+            if let tab = view as? DocumentTabView { return tab }
+            return view.subviews.lazy.compactMap(findTab).first
+        }
+        let tab = try XCTUnwrap(findTab(pane.view))
+        let strip = try XCTUnwrap(tab.superview)
+        let drag = Drag()
+        defer { drag.draggingPasteboard.releaseGlobally() }
+        drag.draggingLocation = strip.convert(NSPoint(x: strip.visibleRect.maxX - 5, y: 10), to: nil)
+        _ = strip.draggingEntered(drag)
+        strip.draggingExited(drag)
+        window.displayIfNeeded()
+        XCTAssertTrue(strip.visibleRect.intersects(tab.frame))
+
+        pane.select(first)
+        window.displayIfNeeded()
+        let folder = FileManager.default.temporaryDirectory
+        let url = folder.appendingPathComponent("Watt-\(UUID()).txt")
+        try "drop".write(to: url, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let existing = folder.appendingPathComponent("Watt-\(UUID()).txt")
+        try "existing".write(to: existing, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(at: existing) }
+        await editor.open(existing)
+        drag.draggingPasteboard.writeObjects([folder, existing, url] as [NSURL])
+        drag.draggingLocation = strip.convert(NSPoint(x: tab.frame.maxX - 20, y: 10), to: nil)
+        XCTAssertTrue(strip.performDragOperation(drag))
+        for _ in 0..<100 where pane.tabs.count < 4 { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(pane.tabs.count, 4)
+        XCTAssertEqual(pane.tabs[1].document.fileURL, url)
+        XCTAssertTrue(pane.tabs[2] === last)
+
+        for _ in 0..<12 { editor.createTab(for: document) }
+        pane.select(first)
+        window.displayIfNeeded()
+        drag.draggingLocation = strip.convert(NSPoint(x: strip.visibleRect.maxX - 5, y: 10), to: nil)
+        _ = strip.draggingEntered(drag)
+        window.displayIfNeeded()
+        let initial = strip.visibleRect.minX
+        try await Task.sleep(for: .milliseconds(350))
+        _ = strip.draggingUpdated(drag)
+        window.displayIfNeeded()
+        XCTAssertGreaterThan(strip.visibleRect.minX, initial)
+        strip.draggingExited(drag)
+    }
+
+    func testFileOpenCompletingDuringPaneCollapse() async throws {
+        let controller = EditorWindowController()
+        controller.loadWindowIfNeeded()
+        defer { controller.window?.close() }
+        let editor = controller.editor
+        let left = editor.focusedPane
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("Watt-\(UUID()).txt")
+        try "file".write(to: url, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(at: url) }
+        await editor.open(url)
+        let right = editor.split(left, edge: .right, animated: false)
+        editor.remove(try XCTUnwrap(right.selectedTab))
+        await editor.open(url, in: right, at: 0)
+        XCTAssertTrue(editor.focusedPane === left)
+        XCTAssertTrue(right.tabs.isEmpty)
+        let tab = try XCTUnwrap(left.selectedTab)
+        XCTAssertFalse(right.drop(DocumentTabView(tab: tab, pane: left)))
+        XCTAssertTrue(editor.tabs.first === tab)
+    }
+
+    func testDropIntoEmptyWindowUsesExistingPane() throws {
+        let first = EditorWindowController()
+        let second = EditorWindowController()
+        first.loadWindowIfNeeded()
+        second.loadWindowIfNeeded()
+        defer { second.window?.close() }
+        let tab = first.editor.open(try document())
+        let source = DocumentTabView(tab: tab, pane: first.editor.focusedPane)
+        let target = second.editor.focusedPane
+        XCTAssertTrue(target.drop(source, edge: .left))
+        XCTAssertEqual(second.editor.panes.count, 1)
+        XCTAssertTrue(target.selectedTab === tab)
+    }
+
+    func testTabDropRejectsAnEmptySplitAndTransfersTheViewBetweenWindows() throws {
+        let document = try document()
+        let first = EditorWindowController()
+        let second = EditorWindowController()
+        document.addWindowController(first)
+        document.addWindowController(second)
+        first.loadWindowIfNeeded()
+        second.loadWindowIfNeeded()
+        defer { second.window?.close() }
+
+        let origin = first.editor.focusedPane
+        let tab = try XCTUnwrap(origin.selectedTab)
+        let text = try XCTUnwrap((tab.controller.view as? NSScrollView)?.documentView as? TextView)
+        text.selection = Selection(caretAt: text.buffer.endIndex, affinity: .upstream, granularity: .character)
+        let source = DocumentTabView(tab: tab, pane: origin)
+        XCTAssertFalse(origin.drop(source, edge: .left))
+        XCTAssertEqual(first.editor.panes.count, 1)
+        let target = second.editor.focusedPane
+        XCTAssertTrue(target.drop(source, at: 0))
+        XCTAssertTrue(target.tabs.first === tab)
+        XCTAssertTrue(tab.controller.editor === second.editor)
+        XCTAssertNil(first.editor.tabMenu(for: tab))
+        XCTAssertNotNil(second.editor.tabMenu(for: tab))
+        XCTAssertEqual(document.documentViewControllers.count, 2)
+        XCTAssertFalse(target.drop(source, edge: .right), "The old source no longer owns this tab")
+        XCTAssertEqual(second.editor.panes.count, 1)
+
+        let moved = DocumentTabView(tab: tab, pane: target)
+        XCTAssertFalse(target.drop(moved))
+        XCTAssertTrue(target.tabs.first === tab)
+        XCTAssertTrue(target.drop(moved, at: 2))
+        XCTAssertEqual(target.tabs.count, 2)
+        XCTAssertTrue(target.tabs.last === tab)
+        XCTAssertTrue(target.drop(moved, edge: .right))
+        XCTAssertEqual(second.editor.panes.count, 2)
+        XCTAssertTrue(second.editor.focusedTab === tab)
+        XCTAssertTrue(tab.controller.view === text.enclosingScrollView)
+        XCTAssertEqual(text.selection.head, text.buffer.endIndex)
+    }
+
     func testEnlargingWindowRevealsClippedTabs() throws {
         let document = try document()
         let controller = EditorWindowController()
