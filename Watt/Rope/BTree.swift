@@ -2031,6 +2031,33 @@ struct BTreeDelta<Tree> where Tree: BTree {
         return replacementRange.isEmpty && newCount == 0
     }
 
+    /// Maps an offset in `0...baseCount` to the edited tree's base units.
+    /// At an insertion or inside a replaced range, the bias picks the side of
+    /// the inserted content. The end of a nonempty replaced range follows it.
+    func transform(_ offset: Int, afterInsertion: Bool) -> Int {
+        precondition((0...baseCount).contains(offset))
+        if offset == 0 && !afterInsertion { return 0 }
+
+        var newEnd = 0
+        var insertedCount = 0
+        for element in elements {
+            switch element {
+            case let .copy(start, end):
+                if offset < start {
+                    return newEnd + (afterInsertion ? insertedCount : 0)
+                }
+                if offset < end || (offset == end && !afterInsertion) {
+                    return newEnd + insertedCount + (offset - start)
+                }
+                newEnd += insertedCount + (end - start)
+                insertedCount = 0
+            case let .insert(node):
+                insertedCount += node.count
+            }
+        }
+        return newEnd + (afterInsertion || offset == baseCount ? insertedCount : 0)
+    }
+
     // Returns a range covering the entire changed portion of the
     // original tree and the length of the newly inserted tree.
     func summary() -> (replacementRange: Range<Int>, newCount: Int) {
