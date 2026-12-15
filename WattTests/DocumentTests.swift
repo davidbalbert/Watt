@@ -91,7 +91,13 @@ final class DocumentTests: XCTestCase {
         wait(for: [nextActivity], timeout: 5)
     }
 
-    class FailingReloadDocument: Document {
+    // AppKit only waits synchronously for these activities with in-place autosaving.
+    // Other test processes can change the shared saving preference mid-test.
+    class InPlaceDocument: Document {
+        override class var autosavesInPlace: Bool { true }
+    }
+
+    class FailingReloadDocument: InPlaceDocument {
         override func revert(toContentsOf url: URL, ofType typeName: String) throws {
             throw NSError(domain: NSCocoaErrorDomain, code: NSFileReadUnknownError)
         }
@@ -145,7 +151,8 @@ final class DocumentTests: XCTestCase {
 
     // Pauses the first async save after it unblocks the main thread, so a test can
     // edit the document while the save writes.
-    class PausingDocument: Document {
+    class PausingDocument: InPlaceDocument {
+
         nonisolated let unblocked = XCTestExpectation(description: "unblocked user interaction")
         nonisolated let resume = DispatchSemaphore(value: 0)
         nonisolated let shouldPause = OSAllocatedUnfairLock(initialState: true)
@@ -234,12 +241,27 @@ final class DocumentTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "edited")
     }
 
+    private class NonInPlaceDocument: PausingDocument {
+        override class var autosavesInPlace: Bool { false }
+    }
+
     func testEditsMadeDuringAsynchronousSaveAreNotSaved() throws {
+        try checkAsynchronousSave(PausingDocument(type: UTType.plainText.identifier))
+    }
+
+    func testEditsDuringNonInPlaceSaveRemainUnsaved() throws {
+        try checkAsynchronousSave(NonInPlaceDocument(type: UTType.plainText.identifier))
+    }
+
+    func testEditsDuringRecoveryAutosaveStillNeedAutosaving() throws {
+        try checkAsynchronousSave(NonInPlaceDocument(type: UTType.plainText.identifier), operation: .autosaveElsewhereOperation)
+    }
+
+    private func checkAsynchronousSave(_ doc: PausingDocument, operation: NSDocument.SaveOperationType = .saveOperation) throws {
         let url = FileManager.default.temporaryDirectory.appending(path: "\(UUID()).txt")
         defer { try? FileManager.default.removeItem(at: url) }
 
         let type = UTType.plainText.identifier
-        let doc = try PausingDocument(type: type)
         defer { doc.close() }
 
         guard case let .text(buffer) = doc.storage else {
@@ -252,7 +274,7 @@ final class DocumentTests: XCTestCase {
         doc.updateChangeCount(.changeDone)
 
         let saved = expectation(description: "saved")
-        doc.save(to: url, ofType: type, for: .saveOperation) { error in
+        doc.save(to: url, ofType: type, for: operation) { error in
             XCTAssertNil(error)
             saved.fulfill()
         }
@@ -279,14 +301,18 @@ final class DocumentTests: XCTestCase {
         wait(for: [saved], timeout: 10)
         XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), before)
         XCTAssertTrue(doc.isDocumentEdited)
+        XCTAssertTrue(doc.hasUnautosavedChanges)
 
+        // AppKit removes the recovery file after the explicit save.
+        let destination = operation == .autosaveElsewhereOperation ? url.appendingPathExtension("saved.txt") : url
+        defer { try? FileManager.default.removeItem(at: destination) }
         let savedAgain = expectation(description: "saved again")
-        doc.save(to: url, ofType: type, for: .saveOperation) { error in
+        doc.save(to: destination, ofType: type, for: .saveOperation) { error in
             XCTAssertNil(error)
             savedAgain.fulfill()
         }
         wait(for: [savedAgain], timeout: 10)
-        XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), after)
+        XCTAssertEqual(try String(contentsOf: destination, encoding: .utf8), after)
         XCTAssertFalse(doc.isDocumentEdited)
     }
 
@@ -381,7 +407,7 @@ final class DocumentTests: XCTestCase {
         try "theirs".write(to: url, atomically: true, encoding: .utf8)
         defer { try? FileManager.default.removeItem(at: url) }
 
-        let doc = try Document(type: UTType.plainText.identifier)
+        let doc = try InPlaceDocument(type: UTType.plainText.identifier)
         doc.fileURL = url
         doc.fileModificationDate = Date(timeIntervalSince1970: 1)
         defer { doc.close() }

@@ -21,6 +21,10 @@ class Document: BaseDocument {
     // Shared by window snapshots so an untitled document split across windows
     // restores as one buffer, rather than several independent copies.
     var editorRestorationID = UUID()
+    static var discardedEditorRestorationIDs: Set<String> {
+        get { Set(UserDefaults.standard.stringArray(forKey: "discardedEditorRestorationIDs") ?? []) }
+        set { UserDefaults.standard.set(Array(newValue), forKey: "discardedEditorRestorationIDs") }
+    }
     private var restoredVersions: Set<SHA256.Digest> = []
 
     func restoreContents(_ data: Data, baseDate: Date? = nil, recoveryURL: URL? = nil) {
@@ -47,7 +51,7 @@ class Document: BaseDocument {
             let copy = Document()
             copy.fileType = fileType ?? UTType.plainText.identifier
             copy.storage = .text(Buffer(text, language: buffer.language))
-            copy.displayName = String(localized: "Recovered Copy of \(displayName)")
+            copy.displayName = String(localized: "Recovered Copy of \(displayName ?? "Untitled")")
             if let recoveryURL {
                 // Let AppKit clean up this recovery file when the copy closes.
                 DocumentController.autosavedDocumentIDs[recoveryURL.path] = copy.editorRestorationID.uuidString
@@ -83,12 +87,93 @@ class Document: BaseDocument {
     }
 
     override class var autosavesInPlace: Bool {
-        true
+        UserDefaults.standard.autosaveMode == .inPlace
+    }
+
+    override func autosave(withImplicitCancellability autosavingIsImplicitlyCancellable: Bool, completionHandler: @escaping (Error?) -> Void) {
+        guard UserDefaults.standard.autosaveMode != .manual else {
+            completionHandler(nil)
+            return
+        }
+        let newRecoveryURL: URL?
+        if !Self.autosavesInPlace, let fileURL, !isDraft, autosavedContentsFileURL == nil, hasUnautosavedChanges {
+            do {
+                let fileManager = FileManager.default
+                let applicationSupport = try fileManager.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+                let directory = applicationSupport
+                    .appendingPathComponent(Bundle.main.bundleIdentifier!, isDirectory: true)
+                    .appendingPathComponent("Autosaves", isDirectory: true)
+                try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
+                // Keep AppKit's recovery and cleanup bookkeeping, but never put
+                // recovery copies beside source files where build tools see them.
+                let ext = fileNameExtension(forType: autosavingFileType ?? fileType ?? "public.plain-text", saveOperation: .autosaveElsewhereOperation) ?? "txt"
+                let suffix = "-\(UUID().uuidString).\(ext)"
+                var remainingBytes = Int(NAME_MAX) - suffix.utf8.count
+                let stem = fileURL.deletingPathExtension().lastPathComponent.prefix { character in
+                    remainingBytes -= character.utf8.count
+                    return remainingBytes >= 0
+                }
+                newRecoveryURL = directory.appendingPathComponent("\(stem)\(suffix)")
+                autosavedContentsFileURL = newRecoveryURL
+            } catch {
+                completionHandler(error)
+                return
+            }
+        } else {
+            newRecoveryURL = nil
+        }
+        super.autosave(withImplicitCancellability: autosavingIsImplicitlyCancellable) { error in
+            if error != nil, let newRecoveryURL, self.autosavedContentsFileURL == newRecoveryURL,
+               !FileManager.default.fileExists(atPath: newRecoveryURL.path) {
+                self.autosavedContentsFileURL = nil
+            }
+            completionHandler(error)
+        }
+    }
+
+    // When autosavesInPlace is false, AppKit finishes even an asynchronous
+    // save with .changeCleared or .changeAutosaved. Apply that change only
+    // to the edits included in the write, as AppKit does for in-place saves.
+    private var pendingSave: (token: Any, operation: NSDocument.SaveOperationType)?
+
+    override func save(to url: URL, ofType typeName: String, for saveOperation: NSDocument.SaveOperationType, completionHandler: @escaping (Error?) -> Void) {
+        super.save(to: url, ofType: typeName, for: saveOperation) { error in
+            // Failed writes never call updateChangeCount.
+            self.pendingSave = nil
+            completionHandler(error)
+        }
+    }
+
+    // NSDocument updates its window controllers, but does not emit KVO for
+    // this computed property. Background tabs need the same edited-state changes.
+    // AppKit also calls this before handing a recovered document to the main thread.
+    override nonisolated func updateChangeCount(_ change: NSDocument.ChangeType) {
+        unsafe MainActor.unsafeIgnoreActorIsolation {
+            if change == .changeCleared || change == .changeAutosaved, let pendingSave {
+                self.pendingSave = nil
+                updateChangeCount(withToken: pendingSave.token, for: pendingSave.operation)
+                return
+            }
+            willChangeValue(forKey: #keyPath(isDocumentEdited))
+            super.updateChangeCount(change)
+            didChangeValue(forKey: #keyPath(isDocumentEdited))
+        }
+    }
+
+    override func updateChangeCount(withToken token: Any, for saveOperation: NSDocument.SaveOperationType) {
+        willChangeValue(forKey: #keyPath(isDocumentEdited))
+        super.updateChangeCount(withToken: token, for: saveOperation)
+        didChangeValue(forKey: #keyPath(isDocumentEdited))
     }
 
     // See write(to:ofType:) and https://download.developer.apple.com/videos/wwdc_2011__hd/session_107__autosave_and_versions_in_mac_os_x_10.7_lion.m4v
     override func canAsynchronouslyWrite(to url: URL, ofType typeName: String, for saveOperation: NSDocument.SaveOperationType) -> Bool {
-        true
+        // AppKit serializes writes here. A second save request can arrive
+        // while the previous write still needs its token.
+        if !Self.autosavesInPlace && saveOperation != .saveToOperation {
+            pendingSave = (changeCountToken(for: saveOperation), saveOperation)
+        }
+        return true
     }
 
     convenience init(type typeName: String) throws {
@@ -288,7 +373,20 @@ class Document: BaseDocument {
         continuation.resume(returning: shouldClose)
     }
 
+    // AppKit's default reacquirer can revert before presentedItemDidChange.
+    // Route coordinated writers through the same decision as other changes.
+    override nonisolated func relinquishPresentedItem(toWriter writer: @escaping @Sendable ((@Sendable () -> Void)?) -> Void) {
+        performAsynchronousFileAccess { fileDone in
+            nonisolated(unsafe) let fileDone = fileDone
+            writer { fileDone() }
+        }
+    }
+
     override nonisolated func presentedItemDidChange() {
+        checkExternalChange(discarding: nil)
+    }
+
+    private nonisolated func checkExternalChange(discarding approvedText: Rope?) {
         Task { @MainActor in
             // performActivity(withSynchronousWaiting:using:) and performAsynchronousFileAccess(_:) make the reload
             // wait for the document's other activities and file accesses, like an async save.
@@ -309,14 +407,14 @@ class Document: BaseDocument {
                     // continueAsynchronousWorkOnMainThread can run the reload even then.
                     let intent = NSFileAccessIntent.readingIntent(with: fileURL, options: .withoutChanges)
                     NSFileCoordinator(filePresenter: self).coordinate(with: [intent], queue: OperationQueue()) { [self, fileModificationDate] error in
-                        let reload = Result<(URL, Rope?)?, Error> {
+                        let reload = Result<(URL, Date, Rope?)?, Error> {
                             if let error { throw error }
                             var url = intent.url
                             url.removeCachedResourceValue(forKey: .contentModificationDateKey)
                             guard let date = try url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
                                   let fileModificationDate, date != fileModificationDate else { return nil }
-                            guard isTextFile(url, fileType) else { return (url, nil) }
-                            return try (url, readText(from: url))
+                            guard isTextFile(url, fileType) else { return (url, date, nil) }
+                            return try (url, date, readText(from: url))
                         }
 
                         let reloaded = DispatchSemaphore(value: 0)
@@ -324,10 +422,17 @@ class Document: BaseDocument {
                             // AppKit always runs this block on the main thread, but doesn't annotate it @MainActor.
                             MainActor.assumeIsolated {
                                 do {
-                                    if let (url, text) = try reload.get() {
-                                        externalText = text
-                                        defer { externalText = nil }
-                                        try revert(toContentsOf: url, ofType: fileType)
+                                    if let (url, date, text) = try reload.get(), self.fileURL == fileURL {
+                                        if isDocumentEdited, case .text(let buffer) = storage, buffer.text != approvedText {
+                                            // As with errors, let waiting saves resume before the sheet activity.
+                                            DispatchQueue.main.async { [self] in
+                                                askToReload(fileURL, modified: date, replacing: fileModificationDate)
+                                            }
+                                        } else {
+                                            externalText = text
+                                            defer { externalText = nil }
+                                            try revert(toContentsOf: url, ofType: fileType)
+                                        }
                                     }
 
                                     fileDone()
@@ -354,32 +459,88 @@ class Document: BaseDocument {
         }
     }
 
+    private func askToReload(_ url: URL, modified date: Date, replacing previousDate: Date?) {
+        performActivity(withSynchronousWaiting: false) { [self] done in
+            guard fileURL == url, fileModificationDate == previousDate, case .text(let buffer) = storage,
+                  let window = externalChangeWindow else { done(); return }
+            let text = buffer.text
+            let alert = NSAlert()
+            alert.messageText = String(localized: "“\(url.lastPathComponent)” changed on disk.")
+            alert.informativeText = String(localized: "Keep your unsaved changes in Watt or reload the file from disk? Reloading will discard your changes.")
+            alert.addButton(withTitle: String(localized: "Keep My Changes"))
+            alert.addButton(withTitle: String(localized: "Reload from Disk")).hasDestructiveAction = true
+            alert.beginSheetModal(for: window) { [self] response in
+                defer { done() }
+                guard fileURL == url else { return }
+                if response == .alertFirstButtonReturn { fileModificationDate = date }
+                // Re-read after the sheet: another writer or another window may have edited either version.
+                if response == .alertSecondButtonReturn { checkExternalChange(discarding: text) }
+            }
+        }
+    }
+
+    private var externalChangeWindow: NSWindow? {
+        // Background tabs don't own a window controller until selected.
+        for window in NSApp.orderedWindows {
+            if let editor = (window.windowController as? EditorWindowController)?.editor,
+               let tab = editor.tabs.first(where: { $0.document === self }) {
+                editor.select(tab)
+                return window
+            }
+        }
+        return windowForSheet
+    }
+
     override nonisolated func accommodatePresentedItemDeletion() async throws {
         try await super.accommodatePresentedItemDeletion()
-        await close()
+        await handleFileRemoval()
     }
 
     override nonisolated func presentedItemDidMove(to newURL: URL) {
-        super.presentedItemDidMove(to: newURL)
-
-        Task { @MainActor in
-            var relationship: FileManager.URLRelationship = .other
-            do {
-                try FileManager.default.getRelationship(&relationship, of: .trashDirectory, in: .allDomainsMask, toItemAt: newURL)
-            } catch {
+        var relationship: FileManager.URLRelationship = .other
+        do {
+            try FileManager.default.getRelationship(&relationship, of: .trashDirectory, in: .allDomainsMask, toItemAt: newURL)
+            if relationship == .contains {
+                // AppKit would asynchronously reattach the document to the Trash URL.
+                Task { @MainActor in handleFileRemoval() }
+                return
+            }
+        } catch {
+            Task { @MainActor in
                 performActivity(withSynchronousWaiting: false) { [self] activityDone in
                     presentErrorAsSheet(error, completion: activityDone)
                 }
-                return
             }
-            
-            if relationship == .contains {
-                close()
+        }
+        super.presentedItemDidMove(to: newURL)
+    }
+
+    private func handleFileRemoval() {
+        guard isDocumentEdited else { close(); return }
+        guard let fileURL else { return }
+        // Even after cancelling Save As, Save must never write into the Trash.
+        self.fileURL = nil
+        displayName = fileURL.lastPathComponent
+        performActivity(withSynchronousWaiting: false) { [self] done in
+            guard self.fileURL == nil, let window = externalChangeWindow else { done(); return }
+            window.windowController?.synchronizeWindowTitleWithDocumentName()
+            let alert = NSAlert()
+            alert.messageText = String(localized: "“\(fileURL.lastPathComponent)” was removed from its original location.")
+            alert.informativeText = String(localized: "Your unsaved changes are still open in Watt. Save them to a new file?")
+            alert.addButton(withTitle: String(localized: "Save As…"))
+            alert.addButton(withTitle: String(localized: "Not Now")).keyEquivalent = "\u{1b}"
+            alert.beginSheetModal(for: window) { [self] response in
+                done()
+                if response == .alertFirstButtonReturn { saveAs(nil) }
             }
         }
     }
 
     override func close() {
+        // AppKit can encode windows before the user chooses Delete or Don't Save.
+        if !Self.autosavesInPlace, isDocumentEdited {
+            Self.discardedEditorRestorationIDs.insert(editorRestorationID.uuidString)
+        }
         for vc in documentViewControllers {
             if let editor = vc.editor, let tab = editor.tabs.first(where: { $0.controller === vc }) {
                 editor.remove(tab)

@@ -437,13 +437,19 @@ final class EditorViewController: NSViewController, NSSplitViewDelegate {
     }
 
     func restore(_ snapshot: Snapshot) async {
+        let discarded = Document.discardedEditorRestorationIDs
+        let states = snapshot.documents.filter { $0.url != nil || !discarded.contains($0.id.uuidString) }
+        if snapshot.documents.contains(where: { discarded.contains($0.id.uuidString) }) { changed() }
+        // Keep the initial editor when every document in the old window was discarded.
+        if states.isEmpty && !snapshot.documents.isEmpty { return }
+
         var documents: [UUID: Document] = [:]
         let initialTabs = Set(tabs.map(\.id))
         let initial = focusedTab?.document
         let activeDocumentID = snapshot.panes.first(where: { $0.id == snapshot.focused }).flatMap { pane in
             pane.tabs.first(where: { $0.id == pane.selected })?.document
         }
-        for state in snapshot.documents {
+        for state in states {
             do {
                 if let existing = DocumentController.shared.documents.compactMap({ $0 as? Document }).first(where: { $0.editorRestorationID == state.id }) {
                     documents[state.id] = existing
@@ -458,7 +464,7 @@ final class EditorViewController: NSViewController, NSSplitViewDelegate {
                             url.removeCachedResourceValue(forKey: .contentModificationDateKey)
                             documents[state.id] = try await DocumentController.shared.openDocument(withContentsOf: url, display: false).0 as? Document
                         } catch {
-                            guard state.unsavedContents != nil else { throw error }
+                            guard state.unsavedContents != nil, !discarded.contains(state.id.uuidString) else { throw error }
                             let draft = try Document(type: "public.plain-text")
                             draft.displayName = String(localized: "Recovered Copy of \(url.lastPathComponent)")
                             DocumentController.shared.addDocument(draft)
@@ -470,7 +476,9 @@ final class EditorViewController: NSViewController, NSSplitViewDelegate {
                     DocumentController.shared.addDocument(document)
                     documents[state.id] = document
                 }
-                if let document = documents[state.id] {
+                // Keep a named tab after Don't Save, but use its disk contents
+                // and a fresh ID so a later crash can restore new edits.
+                if let document = documents[state.id], !discarded.contains(state.id.uuidString) {
                     document.editorRestorationID = state.id
                     if let data = state.unsavedContents {
                         document.restoreContents(data, baseDate: state.fileModificationDate)
