@@ -27,7 +27,7 @@ final class DocumentPaneViewController: NSViewController, NSMenuDelegate {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     override func loadView() {
-        let root = PaneView(frame: NSRect(x: 0, y: 0, width: 800, height: 600))
+        let root = PaneDropView(frame: NSRect(x: 0, y: 0, width: 800, height: 600))
         root.pane = self
         view = root
         tabStrip.pane = self
@@ -43,6 +43,7 @@ final class DocumentPaneViewController: NSViewController, NSMenuDelegate {
         overflowButton.menu?.delegate = self
         overflowButton.addItem(withTitle: "")
         addChild(content)
+        root.documentContentView = content.view
         for child in [tabViewport, overflowButton, content.view] {
             child.translatesAutoresizingMaskIntoConstraints = false
             root.contentView.addSubview(child)
@@ -65,8 +66,9 @@ final class DocumentPaneViewController: NSViewController, NSMenuDelegate {
         reconcileTabs()
     }
 
-    func insert(_ tab: DocumentTab) {
-        tabs.append(tab)
+    func insert(_ tab: DocumentTab, at index: Int? = nil) {
+        if let oldIndex = tabs.firstIndex(where: { $0 === tab }) { tabs.remove(at: oldIndex) }
+        tabs.insert(tab, at: min(index ?? tabs.count, tabs.count))
         tab.controller.editor = editor
         selectedTab = tab
         if isViewLoaded {
@@ -196,6 +198,24 @@ final class DocumentPaneViewController: NSViewController, NSMenuDelegate {
         if let tab = tabs.first(where: { $0.id == sender.representedObject as? UUID }) { select(tab) }
     }
 
+    func insertionIndex(at point: NSPoint) -> Int {
+        tabViews.firstIndex(where: {
+            view.userInterfaceLayoutDirection == .rightToLeft ? point.x > $0.frame.midX : point.x < $0.frame.midX
+        }) ?? tabs.count
+    }
+
+    func accepts(_ source: DocumentTabView, edge: EditorViewController.Edge?) -> Bool {
+        guard let origin = source.pane, origin.tabs.contains(where: { $0 === source.tab }) else { return false }
+        return edge == nil || origin !== self || tabs.count > 1
+    }
+
+    func drop(_ source: DocumentTabView, at index: Int? = nil, edge: EditorViewController.Edge? = nil) -> Bool {
+        guard let editor, let origin = source.pane?.editor, accepts(source, edge: edge) else { return false }
+        let destination = edge.map { editor.split(self, edge: $0, duplicatingDocument: false) } ?? self
+        editor.move(source.tab, from: origin, to: destination, at: index)
+        return true
+    }
+
     func focusContent() {
         let target = (documentViewController?.view as? NSScrollView)?.documentView ?? documentViewController?.view ?? view
         view.window?.makeFirstResponder(target)
@@ -204,17 +224,31 @@ final class DocumentPaneViewController: NSViewController, NSMenuDelegate {
 
 private final class TabStripView: NSView {
     weak var pane: DocumentPaneViewController?
+    private let insertionMarker = CALayer()
     private var scrollDelta: CGFloat = 0
+    private var dragScrollEdge = 0
     override var isFlipped: Bool { true }
 
     override init(frame: NSRect) {
         super.init(frame: frame)
+        registerForDraggedTypes([DocumentTabView.pasteboardType, .fileURL])
         setAccessibilityRole(.group)
         setAccessibilityLabel(String(localized: "Tabs"))
         wantsLayer = true
+        insertionMarker.backgroundColor = NSColor.editorDropOutline.cgColor
+        insertionMarker.zPosition = 1
+        insertionMarker.isHidden = true
+        layer?.addSublayer(insertionMarker)
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            insertionMarker.backgroundColor = NSColor.editorDropOutline.cgColor
+        }
+    }
 
     override func scrollWheel(with event: NSEvent) {
         guard event.momentumPhase.isEmpty else { return }
@@ -227,25 +261,81 @@ private final class TabStripView: NSView {
             scrollDelta = 0
         }
     }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation { draggingUpdated(sender) }
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        guard let pane else { return [] }
+        let point = convert(sender.draggingLocation, from: nil)
+        let visible = visibleRect
+        let rtl = userInterfaceLayoutDirection == .rightToLeft
+        let scrollEdge = (point.x < visible.minX + 16 ? -1 : point.x > visible.maxX - 16 ? 1 : 0) * (rtl ? -1 : 1)
+        if scrollEdge != dragScrollEdge { pane.scrollTabs(by: scrollEdge); dragScrollEdge = scrollEdge }
+        let index = pane.insertionIndex(at: convert(sender.draggingLocation, from: nil))
+        let insertionX: CGFloat
+        if index < subviews.count { insertionX = rtl ? subviews[index].frame.maxX : subviews[index].frame.minX }
+        else { insertionX = (rtl ? subviews.last?.frame.minX : subviews.last?.frame.maxX) ?? 0 }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        insertionMarker.frame = CGRect(x: max(0, insertionX - 1), y: 2, width: 2, height: 29)
+        insertionMarker.isHidden = false
+        CATransaction.commit()
+        return sender.draggingSource is DocumentTabView ? .move : .copy
+    }
+
+    override func draggingExited(_ sender: NSDraggingInfo?) { clearMarker() }
+    override func concludeDragOperation(_ sender: NSDraggingInfo?) { clearMarker() }
+    private func clearMarker() {
+        insertionMarker.isHidden = true
+        dragScrollEdge = 0
+    }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        defer { clearMarker() }
+        guard let pane, let editor = pane.editor else { return false }
+        let index = pane.insertionIndex(at: convert(sender.draggingLocation, from: nil))
+        if let source = sender.draggingSource as? DocumentTabView { return pane.drop(source, at: index) }
+        guard let urls = sender.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL], !urls.isEmpty else { return false }
+        Task {
+            for (offset, url) in urls.enumerated() { await editor.open(url, in: pane, at: index + offset) }
+        }
+        return true
+    }
 }
 
-private final class PaneView: NSView {
+// Registered on the pane, rather than an overlay above the editor: NSTextInput and
+// ordinary file drops keep reaching the document view unless we're moving a tab.
+private final class PaneDropView: NSView {
     weak var pane: DocumentPaneViewController?
+    weak var documentContentView: NSView?
     let contentView = NSView()
+    private var edge: EditorViewController.Edge?
+    private let highlight = CALayer()
     override var isFlipped: Bool { true }
 
     override init(frame: NSRect) {
         super.init(frame: frame)
         contentView.frame = bounds
         addSubview(contentView)
+        registerForDraggedTypes([DocumentTabView.pasteboardType])
         wantsLayer = true
         layer?.masksToBounds = true
+        highlight.backgroundColor = NSColor.editorDropFill.cgColor
+        highlight.borderColor = NSColor.editorDropOutline.cgColor
+        highlight.borderWidth = 2
+        highlight.cornerRadius = 7
+        highlight.zPosition = 1
+        highlight.isHidden = true
+        layer?.addSublayer(highlight)
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            highlight.backgroundColor = NSColor.editorDropFill.cgColor
+            highlight.borderColor = NSColor.editorDropOutline.cgColor
+        }
         pane?.updateSelectedTabChrome()
         needsDisplay = true
     }
@@ -262,5 +352,60 @@ private final class PaneView: NSView {
         // Below the minimum pane size, animate clipping instead of asking AppKit
         // to fit a tab strip and a scroll view into a zero-sized rectangle.
         contentView.frame = NSRect(x: 0, y: 0, width: max(100, bounds.width), height: max(100, bounds.height))
+    }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation { draggingUpdated(sender) }
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        guard let documentContentView else { return [] }
+        let contentRect = convert(documentContentView.bounds, from: documentContentView)
+        let p = convert(sender.draggingLocation, from: nil)
+        // The tab strip owns reordering. All split targets, including the top
+        // edge, are measured within the actual editor content below it.
+        guard contentRect.contains(p) else {
+            edge = nil
+            highlight.isHidden = true
+            return []
+        }
+        let x = min(60, contentRect.width * 0.22), y = min(60, contentRect.height * 0.22)
+        if p.x < contentRect.minX + x { edge = .left }
+        else if p.x > contentRect.maxX - x { edge = .right }
+        else if p.y < contentRect.minY + y { edge = .up }
+        else if p.y > contentRect.maxY - y { edge = .down }
+        else { edge = nil }
+        guard let source = sender.draggingSource as? DocumentTabView, pane?.accepts(source, edge: edge) == true else {
+            highlight.isHidden = true
+            return []
+        }
+        var rect = contentRect
+        switch edge {
+        case .left: rect.size.width /= 2
+        case .right: rect.origin.x = rect.midX; rect.size.width /= 2
+        case .up: rect.size.height /= 2
+        case .down: rect.origin.y = rect.midY; rect.size.height /= 2
+        case nil: break
+        }
+        let target = rect.insetBy(dx: 4, dy: 4)
+        if highlight.isHidden || highlight.frame != target {
+            // Animate only the overlay, never editor layout. Core Animation
+            // retargets an in-flight implicit animation from its presentation state.
+            let animate = !highlight.isHidden && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+            CATransaction.begin()
+            CATransaction.setDisableActions(!animate)
+            CATransaction.setAnimationDuration(0.16)
+            CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(name: .easeOut))
+            if !animate { highlight.removeAllAnimations() }
+            highlight.frame = target
+            highlight.isHidden = false
+            CATransaction.commit()
+        }
+        return .move
+    }
+
+    override func draggingExited(_ sender: NSDraggingInfo?) { highlight.isHidden = true }
+    override func concludeDragOperation(_ sender: NSDraggingInfo?) { highlight.isHidden = true }
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        highlight.isHidden = true
+        guard let pane, let source = sender.draggingSource as? DocumentTabView else { return false }
+        return pane.drop(source, edge: edge)
     }
 }
