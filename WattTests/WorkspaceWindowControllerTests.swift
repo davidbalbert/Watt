@@ -3,6 +3,27 @@ import XCTest
 
 final class WorkspaceWindowControllerTests: XCTestCase {
     @MainActor
+    func testRestorationEncodesWorkspaceAndOpenDocumentURLs() throws {
+        let folderURL = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: folderURL, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folderURL) }
+
+        let folder = WorkspaceFolderDocument()
+        folder.workspace = try Workspace(url: folderURL)
+        folder.fileURL = folderURL
+        let controller = WorkspaceWindowController(workspaceDocument: folder)
+        let document = NSDocument()
+        document.fileURL = folderURL.appendingPathComponent("Document.swift")
+        controller.document = document
+
+        let encoder = NSKeyedArchiver(requiringSecureCoding: true)
+        controller.encodeRestorableState(with: encoder)
+        let decoder = try NSKeyedUnarchiver(forReadingFrom: encoder.encodedData)
+        XCTAssertEqual(decoder.decodeObject(of: NSURL.self, forKey: DocumentController.RestorationKeys.substituteDocumentURL) as? URL, folderURL)
+        XCTAssertEqual(decoder.decodeObject(of: NSURL.self, forKey: WorkspaceWindowController.RestorationKeys.openDocumentURL) as? URL, document.fileURL)
+    }
+
+    @MainActor
     func testFolderPrefixRequiresFolderURL() throws {
         let folderURL = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: folderURL, withIntermediateDirectories: true)
