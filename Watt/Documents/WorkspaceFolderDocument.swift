@@ -29,8 +29,8 @@ class WorkspaceFolderDocument: BaseDocument {
         }
     }
 
-    override func write(to url: URL, ofType typeName: String) throws {
-        // no-op
+    override nonisolated func write(to url: URL, ofType typeName: String, using fileAccess: borrowing WriteAccess) throws {
+        precondition(fileAccess.document === self)
     }
 
     override func shouldCloseWindowController(_ windowController: NSWindowController, delegate: Any?, shouldClose shouldCloseSelector: Selector?, contextInfo: UnsafeMutableRawPointer?) {

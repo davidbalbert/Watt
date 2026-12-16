@@ -6,6 +6,7 @@
 //
 
 import Cocoa
+@_spi(EntryPoints) import DocumentKit
 
 class WorkspaceBrowserViewController: NSViewController {
     enum Errors: Error, LocalizedError {
@@ -404,34 +405,44 @@ class WorkspaceBrowserViewController: NSViewController {
             informativeText = String(localized: "The selected items will be moved to the Trash.")
         }
 
-        let alert = NSAlert()
+        let alert = Alert()
         alert.messageText = messageText
         alert.informativeText = informativeText
         alert.alertStyle = .warning
         alert.addButton(withTitle: String(localized: "Delete"))
         alert.addButton(withTitle: String(localized: "Cancel"))
 
+        // Capture the selected files before waiting for another document activity.
+        let ids = indexes.compactMap { outlineView.item(atRow: $0) as? Dirent.ID }
+        if ids.count < indexes.count {
+            let error = NSError(domain: NSCocoaErrorDomain, code: NSFileNoSuchFileError, userInfo: nil)
+            presentErrorAsSheet(error)
+            return
+        }
+
+        var urls: [URL] = []
+        for id in ids {
+            guard let dirent = dataSource[id] else {
+                presentErrorAsSheet(Errors.noDirentInWorkspace(id))
+                return
+            }
+
+            urls.append(dirent.url)
+        }
+
+        let window = view.window!
+        let document = window.windowController?.document as? NSDocument
         Task {
-            let response = await alert.beginSheetModal(for: view.window!)
+            let response: NSApplication.ModalResponse
+            if let document {
+                var scope = DocumentScope(document)
+                response = await alert.beginSheetModal(for: window, using: &scope)
+            } else {
+                guard window.windowController?.document == nil else { return }
+                response = await (alert as NSAlert).beginSheetModal(for: window)
+            }
             guard response == .alertFirstButtonReturn else {
                 return
-            }
-
-            let ids = indexes.compactMap { outlineView.item(atRow: $0) as? Dirent.ID }
-            if ids.count < indexes.count {
-                let error = NSError(domain: NSCocoaErrorDomain, code: NSFileNoSuchFileError, userInfo: nil)
-                presentErrorAsSheet(error)
-                return
-            }
-
-            var urls: [URL] = []
-            for id in ids {
-                guard let dirent = dataSource[id] else {
-                    presentErrorAsSheet(Errors.noDirentInWorkspace(id))
-                    return
-                }
-
-                urls.append(dirent.url)
             }
 
             do {
