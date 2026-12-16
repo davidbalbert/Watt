@@ -194,6 +194,25 @@ final class DocumentTests: XCTestCase {
         nonisolated let unblocked = XCTestExpectation(description: "unblocked user interaction")
         nonisolated let resume = DispatchSemaphore(value: 0)
         nonisolated let shouldPause = OSAllocatedUnfairLock(initialState: true)
+        nonisolated let saveSteps = OSAllocatedUnfairLock(initialState: [String]())
+
+        override nonisolated func writeSafely(to url: URL, ofType type: String, for operation: SaveOperationType, using fileAccess: borrowing FileAccess<DocumentKit.Document>) throws {
+            XCTAssertTrue(fileAccess.document === self)
+            saveSteps.withLock { $0.append("writeSafely") }
+            try super.writeSafely(to: url, ofType: type, for: operation, using: fileAccess)
+        }
+
+        override nonisolated func write(to url: URL, ofType type: String, for operation: SaveOperationType, originalContentsURL original: URL?, using fileAccess: borrowing FileAccess<DocumentKit.Document>) throws {
+            XCTAssertTrue(fileAccess.document === self)
+            saveSteps.withLock { $0.append("write") }
+            try super.write(to: url, ofType: type, for: operation, originalContentsURL: original, using: fileAccess)
+        }
+
+        override func updateChangeCount(withToken token: Any, for operation: SaveOperationType, using fileAccess: borrowing FileAccess<DocumentKit.Document>) {
+            XCTAssertTrue(fileAccess.document === self)
+            saveSteps.withLock { $0.append("updateChangeCount") }
+            super.updateChangeCount(withToken: token, for: operation, using: fileAccess)
+        }
 
         override nonisolated func unblockUserInteraction() {
             super.unblockUserInteraction()
@@ -323,6 +342,7 @@ final class DocumentTests: XCTestCase {
         after.insert("y", at: after.index(after.startIndex, offsetBy: 50_000))
 
         wait(for: [saved], timeout: 10)
+        XCTAssertEqual(doc.saveSteps.withLock { $0 }, ["writeSafely", "write", "updateChangeCount"])
         XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), before)
         XCTAssertTrue(doc.isDocumentEdited)
 
