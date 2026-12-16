@@ -2,42 +2,41 @@ import AppKit
 public import SyncBridge
 
 // MARK: - Independent requests
-/// Create one scope per independent event. Helpers receive the caller's scope
-/// or permission; creating a new scope inside a grant can deadlock.
-public struct DocumentScope<D: NSDocument>: ~Copyable, ~Escapable {
-  let owner: D
+/// One independent event can request activities or file access. Pass its
+/// request to helpers rather than starting work that could wait on itself.
+public struct DocumentRequest<D: NSDocument>: ~Copyable, ~Escapable {
+  let document: D
   @_lifetime(borrow document)
   fileprivate init(_ document: borrowing D) {
-    owner = copy document
+    self.document = copy document
   }
 }
 
 // A protocol extension preserves the concrete document type in the closure.
 extension NSObjectProtocol where Self: NSDocument {
-  /// Start an independent request. Pass the existing scope to helpers instead
-  /// of creating a second scope for work the first request waits for.
-  public func withScope<R>(_ body: (inout DocumentScope<Self>) throws -> R) rethrows -> R {
-    var scope = DocumentScope(self)
-    return try body(&scope)
+  /// Start an independent request. Don't start another for work this request waits for.
+  public func withRequest<R>(_ body: (inout DocumentRequest<Self>) throws -> R) rethrows -> R {
+    var request = DocumentRequest(self)
+    return try body(&request)
   }
 
-  /// Keep one independent request's scope across suspension.
-  @MainActor public func withScope<R>(
-    _ body: @MainActor (inout DocumentScope<Self>) async throws -> R
+  /// Keep one independent request across suspension.
+  @MainActor public func withRequest<R>(
+    _ body: @MainActor (inout DocumentRequest<Self>) async throws -> R
   ) async rethrows -> R {
-    var scope = DocumentScope(self)
-    return try await body(&scope)
+    var request = DocumentRequest(self)
+    return try await body(&request)
   }
 }
 
 // AppKit accepts copyable blocks. withoutActuallyDeiniting checks for drops;
-// take checks for repeats. Only the main actor can take the callback.
-@MainActor private final class Callback<Body: ~Copyable> {
-  private var body: Body?
-  init(_ body: consuming Body) { self.body = consume body }
-  func take() -> Body {
-    guard let body = body.take() else { preconditionFailure("Repeated callback") }
-    return body
+// take checks for repeats. Only the main actor can take the value.
+@MainActor private final class Once<Value: ~Copyable> {
+  private var value: Value?
+  init(_ value: consuming Value) { self.value = consume value }
+  func take() -> Value {
+    guard let value = value.take() else { preconditionFailure("Value already taken") }
+    return value
   }
 }
 
@@ -58,18 +57,17 @@ public struct FileAccess<D: NSDocument>: ~Copyable, ~Escapable {
   public var fileModificationDate: Date? { document.fileModificationDate }
 }
 
-extension DocumentScope {
+extension DocumentRequest {
   @MainActor @_lifetime(self: copy self) public mutating func performActivity(
     withSynchronousWaiting wait: Bool,
     using start: @escaping @once @MainActor (
       consuming Activity<D>, @escaping @once @MainActor (consuming Activity<D>) -> Void
     ) -> Void
   ) {
-    let doc = owner
-    let callback = withoutActuallyDeiniting(start) { Callback($0) }
-    doc.performActivity(withSynchronousWaiting: wait) { done in
-      callback.take()(Activity(doc)) { activity in
-        precondition(activity.document === doc)
+    let callback = withoutActuallyDeiniting(start, do: Once.init)
+    document.performActivity(withSynchronousWaiting: wait) { [document] done in
+      callback.take()(Activity(document)) { activity in
+        precondition(activity.document === document)
         done()
       }
     }
@@ -80,12 +78,11 @@ extension DocumentScope {
       consuming Activity<D>, @escaping @once @MainActor (consuming Activity<D>, R) -> Void
     ) -> Void
   ) async -> R {
-    let doc = owner
-    let callback = withoutActuallyDeiniting(start) { Callback($0) }
-    return await withCheckedContinuation { result in
-      doc.performActivity(withSynchronousWaiting: false) { done in
-        callback.take()(Activity(doc)) { activity, value in
-          precondition(activity.document === doc)
+    let callback = withoutActuallyDeiniting(start, do: Once.init)
+    return await withCheckedContinuation { [document] result in
+      document.performActivity(withSynchronousWaiting: false) { done in
+        callback.take()(Activity(document)) { activity, value in
+          precondition(activity.document === document)
           // Release inline during Save's synchronous wait. Let Save unwind before
           // the caller can request another activity (e.g. an error sheet).
           done()
@@ -100,12 +97,11 @@ extension DocumentScope {
       consuming FileAccess<D>, @escaping @once @MainActor (consuming FileAccess<D>, R) -> Void
     ) -> Void
   ) async -> R {
-    let doc = owner
-    let callback = withoutActuallyDeiniting(start) { Callback($0) }
-    return await withCheckedContinuation { result in
-      doc.performAsynchronousFileAccess { done in
-        callback.take()(FileAccess(doc)) { access, value in
-          precondition(access.document === doc)
+    let callback = withoutActuallyDeiniting(start, do: Once.init)
+    return await withCheckedContinuation { [document] result in
+      document.performAsynchronousFileAccess { done in
+        callback.take()(FileAccess(document)) { fileAccess, value in
+          precondition(fileAccess.document === document)
           done()
           DispatchQueue.main.async { result.resume(returning: value) }
         }
@@ -116,7 +112,7 @@ extension DocumentScope {
   @_lifetime(self: copy self) public mutating func performSynchronousFileAccess<Value>(
     _ body: (borrowing FileAccess<D>) -> Value
   ) -> Value {
-    synchronousAccess(owner, body)
+    synchronousAccess(document, body)
   }
 }
 
@@ -127,16 +123,15 @@ extension Activity {
       consuming FileAccess<D>, @escaping @once @MainActor (consuming FileAccess<D>, R) -> Void
     ) -> Void
   ) {
-    let doc = document
-    let callback = withoutActuallyDeiniting(start) { Callback($0) }
-    let completion = withoutActuallyDeiniting(completionHandler) { Callback($0) }
-    doc.performAsynchronousFileAccess { done in
-      callback.take()(FileAccess(doc)) { access, value in
-        precondition(access.document === doc)
+    let begin: @once @MainActor (@escaping () -> Void) -> Void = { [document] done in
+      start(FileAccess(document)) { fileAccess, value in
+        precondition(fileAccess.document === document)
         done()
-        completion.take()(Activity(doc), value)
+        completionHandler(Activity(document), value)
       }
     }
+    let callback = withoutActuallyDeiniting(begin, do: Once.init)
+    document.performAsynchronousFileAccess { done in callback.take()(done) }
   }
 
   @MainActor @_lifetime(self: copy self) public mutating func performSynchronousFileAccess<Value>(
@@ -152,11 +147,10 @@ extension FileAccess {
   @MainActor public consuming func makeMainThreadCallback<Input: Sendable>(
     _ body: @escaping @once @MainActor (consuming Self, Input) -> Void
   ) -> @Sendable (Input) -> Void {
-    let doc = document
-    let callback = withoutActuallyDeiniting(body) { Callback($0) }
-    return { input in
-      doc.continueAsynchronousWorkOnMainThread {
-        MainActor.assumeIsolated { callback.take()(Self(doc), input) }
+    let callback = withoutActuallyDeiniting(body, do: Once.init)
+    return { [document] input in
+      document.continueAsynchronousWorkOnMainThread {
+        MainActor.assumeIsolated { callback.take()(Self(document), input) }
       }
     }
   }
@@ -194,7 +188,7 @@ open class Document: BridgeDocument {
   fileprivate var presentation: Sheet?
   public nonisolated override init() { super.init() }
 
-  @available(*, unavailable, message: "Use DocumentScope.performActivity")
+  @available(*, unavailable, message: "Use DocumentRequest.performActivity")
   public final override func performActivity(
     withSynchronousWaiting wait: Bool, using body: @escaping (@escaping () -> Void) -> Void
   ) {
@@ -202,7 +196,7 @@ open class Document: BridgeDocument {
   }
   @available(*, unavailable, message: "Use an activity")
   public final override func continueActivity(_ body: () -> Void) { super.continueActivity(body) }
-  @available(*, unavailable, message: "Use DocumentScope or an activity")
+  @available(*, unavailable, message: "Use DocumentRequest or an activity")
   public nonisolated final override func performAsynchronousFileAccess(
     _ body: @escaping (@escaping () -> Void) -> Void
   ) {
@@ -292,31 +286,30 @@ extension Activity {
     _ error: Error, modalFor window: NSWindow,
     completionHandler: @escaping @once @MainActor (consuming Self, Bool) -> Void
   ) {
-    let doc = document
-    precondition(doc.owns(window), "The window must belong to the activity's document")
-    let completion = withoutActuallyDeiniting(completionHandler) { Callback($0) }
+    precondition(document.owns(window), "The window must belong to the activity's document")
+    let completion = withoutActuallyDeiniting(completionHandler, do: Once.init)
     let sheet = Sheet(window)
-    let presentation = ErrorPresentation { recovered in
-      (doc as? Document)?.presentation = nil
-      sheet.dismiss { completion.take()(Self(doc), recovered) }
+    let presentation = ErrorPresentation { [document] recovered in
+      (document as? Document)?.presentation = nil
+      sheet.dismiss { completion.take()(Self(document), recovered) }
     }
     let previous = window.attachedSheet
-    doc.presentError(
+    document.presentError(
       error, modalFor: window, delegate: ErrorPresentation.self,
       didPresent: #selector(ErrorPresentation.presented(_:contextInfo:)),
       contextInfo: Unmanaged.passRetained(presentation).toOpaque())
     if previous == nil, let attached = window.attachedSheet {
       sheet.attached = attached
-      (doc as? Document)?.presentation = sheet
+      (document as? Document)?.presentation = sheet
     }
   }
 }
 
 public final class Alert: NSAlert {
   public typealias Response = NSApplication.ModalResponse
-  @MainActor @_lifetime(scope: copy scope)
-  public func beginSheetModal<D: NSDocument>(for window: NSWindow, using scope: inout DocumentScope<D>) async -> Response {
-    let doc = scope.owner
+  @MainActor @_lifetime(request: copy request)
+  public func beginSheetModal<D: NSDocument>(for window: NSWindow, using request: inout DocumentRequest<D>) async -> Response {
+    let doc = request.document
     guard doc.owns(window) else { return .cancel }
     if alertStyle == .critical, let sheet = (doc as? Document)?.presentation, !sheet.interrupted,
        sheet.window === window, let attached = window.attachedSheet, attached === sheet.attached {
@@ -329,7 +322,7 @@ public final class Alert: NSAlert {
         }
       }
     }
-    return await scope.performActivity { activity, finish in
+    return await request.performActivity { activity, finish in
       self.beginSheetModal(for: window, using: activity, completionHandler: finish)
     }
   }
@@ -342,7 +335,7 @@ public final class Alert: NSAlert {
     guard doc.owns(window) else {
       return completionHandler(activity, .cancel)
     }
-    let completion = withoutActuallyDeiniting(completionHandler) { Callback($0) }
+    let completion = withoutActuallyDeiniting(completionHandler, do: Once.init)
     let sheet = Sheet(window)
     if alertStyle != .critical {
       sheet.attached = self.window
