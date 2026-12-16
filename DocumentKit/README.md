@@ -1,0 +1,35 @@
+# DocumentKit
+
+Use a `DocumentScope` to request a document activity or file access. A scope is permission to **queue** work. It doesn't mean the document is idle or that you hold either grant.
+
+## When to create a scope
+
+Only event entry points import `@_spi(EntryPoints) import DocumentKit`. Create a scope for an independent request, such as a user action or a filesystem notification. Two independent events for the same document can each have a scope.
+
+Ask: **If AppKit queues this request behind the current operation, can the current operation finish without it?** If not, don't create a scope. Starting a `Task`, changing queues, or entering a callback doesn't break that dependency. For example, if a coordinated read waits for a revert, the revert must use the read's permission. A new activity for that revert could wait forever behind the read.
+
+* Pass an existing scope `inout` to helpers that request work. Prefer extending the scope when the helper needs its document, so callers can't pass a different one.
+* Inside an activity, use the activity for sheets and file access. Use `continueActivity` around synchronous AppKit calls that themselves request an activity, not to skip the queue for an unrelated event.
+* Inside file access, use `fileAccess.document`. Don't request another access or activity. Nested access returns the activity and result to its completion handler after releasing file access. Pass the activity's `finish` as that handler to end both.
+* In an AppKit override, check what the calling path already holds. The standard save path already holds file access; don't acquire or finish it. `WriteAccess` is an alias for borrowed file access, not proof that AppKit initiated a save. If you override `write(to:ofType:using:)`, check `fileAccess.document === self` before using the receiver. Don't invoke the raw writing hook directly.
+
+## How work finishes
+
+Synchronous file access ends when the closure returns. For asynchronous work, call `finish(activity, result)` or `finish(fileAccess, result)` once, or transfer that completion to another `@once` handler. `finish` consumes the permission so you can't use it afterward. For a non-async activity, use `finish(activity)`.
+
+Save can block the main thread waiting for a grant. `coordinateReadingItem` uses `continueAsynchronousWorkOnMainThread` to run the read even during that wait. Coordination can fail before the read, so the accessor is `@callable(once)` and only the completion is `@once`. The async scope methods release AppKit inline and return the result on a later main-queue turn. Request a follow-up activity after that `await`.
+
+Swift checks ownership and lifetimes with `OnceFunctions` and `Lifetimes`. An `@once` function can't be a stored property, so the obligation travels separately from the permission. At copyable block boundaries, `withoutActuallyDeiniting` traps if the wrapper is destroyed unused, and `Callback.take()` rejects repeats. A callback retained forever can still stall the document. Swift can't prove event independence, document or window identity, or the behavior of arbitrary AppKit calls. Review new SPI imports and scope initializers accordingly.
+
+## Building this experiment
+
+Xcode 27.3 (27C47) doesn't recognize `@once`. Install the [December 11 Swift development snapshot](https://download.swift.org/development/xcode/swift-DEVELOPMENT-SNAPSHOT-2026-12-11-a/swift-DEVELOPMENT-SNAPSHOT-2026-12-11-a-osx.pkg). From the repository root with submodules initialized, use Xcode's package resolver and the snapshot compiler. Whole-module compilation avoids a snapshot assertion emitting `ScrollManager`'s isolated deinitializer.
+
+```sh
+export DEVELOPER_DIR=/Applications/Xcode_27.3.app
+xcodebuild build-for-testing -scheme UnitTests -destination platform=macOS \
+  -derivedDataPath "$PWD/.build" CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO \
+  SWIFT_EXEC=/Library/Developer/Toolchains/swift-DEVELOPMENT-SNAPSHOT-2026-12-11-a.xctoolchain/usr/bin/swiftc \
+  SWIFT_COMPILATION_MODE=wholemodule 'OTHER_SWIFT_FLAGS=$(inherited) -no-emit-module-separately-wmo'
+xcodebuild test-without-building -xctestrun .build/Build/Products/*.xctestrun -destination platform=macOS
+```
