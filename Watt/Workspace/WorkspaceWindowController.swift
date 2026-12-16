@@ -6,6 +6,7 @@
 //
 
 import Cocoa
+import DocumentKit
 import os
 
 class WorkspaceWindowController: WindowController {
@@ -72,10 +73,17 @@ class WorkspaceWindowController: WindowController {
     override func encodeRestorableState(with coder: NSCoder) {
         super.encodeRestorableState(with: coder)
 
-        coder.encode(workspaceDocument?.fileURL, forKey: DocumentController.RestorationKeys.substituteDocumentURL)
+        func restorationURL(_ document: NSDocument) -> URL? {
+            document.withRequest { request in
+                request.performSynchronousFileAccess { fileAccess in fileAccess.fileURL }
+            }
+        }
+
+        let workspaceURL = workspaceDocument.flatMap(restorationURL)
+        coder.encode(workspaceURL, forKey: DocumentController.RestorationKeys.substituteDocumentURL)
         coder.encode(selectedURLs, forKey: RestorationKeys.selectedURLs)
 
-        if let document, let documentURL = document.fileURL, documentURL != workspaceDocument?.fileURL {
+        if let document = document as? NSDocument, let documentURL = restorationURL(document), documentURL != workspaceURL {
             coder.encode(documentURL, forKey: RestorationKeys.openDocumentURL)
         }
     }
@@ -230,7 +238,7 @@ class WorkspaceWindowController: WindowController {
                 return await openDocument(doc)
             }
         } catch {
-            presentError(error, modalFor: window!, delegate: nil, didPresent: nil, contextInfo: nil)
+            workspaceViewController.presentErrorAsSheet(error)
         }
         return false
     }

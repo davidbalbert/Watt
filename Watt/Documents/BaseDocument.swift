@@ -6,19 +6,27 @@
 //
 
 import Cocoa
+import DocumentKit
 import os
 
 extension Logger {
     static let documentLog = Logger(type: BaseDocument.self).enabled(false)
 }
 
-class BaseDocument: NSDocument {
-    // NSDocumentController calls init() on a background thread when a subclass's
-    // canConcurrentlyReadDocuments(ofType:) returns true. See Document.read(from:ofType:).
-    nonisolated override init() {
-        super.init()
+extension DocumentRequest where D: BaseDocument {
+    @MainActor mutating func presentErrorAsSheet(_ error: Error) {
+        performActivity(withSynchronousWaiting: false) { activity, finish in
+            let document = activity.document
+            guard let window = document.windowForSheet, window.windowController?.document === document else {
+                document.presentError(error)
+                return finish(activity)
+            }
+            activity.presentError(error, modalFor: window) { activity, _ in finish(activity) }
+        }
     }
+}
 
+class BaseDocument: DocumentKit.Document {
     override func close() {
         Logger.documentLog.debug("\(self.className).close")
         super.close()

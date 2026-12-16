@@ -6,10 +6,13 @@
 //
 
 import Cocoa
+import DocumentKit
 
 extension NSViewController {
     func presentErrorAsSheet(_ error: Error) {
-        if let window = view.window {
+        if let document = view.window?.windowController?.document as? BaseDocument {
+            document.withRequest { $0.presentErrorAsSheet(error) }
+        } else if let window = view.window {
             presentError(error, modalFor: window, delegate: nil, didPresent: nil, contextInfo: nil)
         } else {
             presentError(error)

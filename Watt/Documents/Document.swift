@@ -6,6 +6,7 @@
 //
 
 import Cocoa
+import DocumentKit
 import UniformTypeIdentifiers
 import os
 
@@ -125,7 +126,8 @@ class Document: BaseDocument {
 
     // Because canAsynchronouslyWrite(to:ofType:for:) returns true, NSDocument usually calls this on a
     // background thread.
-    override nonisolated func write(to url: URL, ofType typeName: String) throws {
+    override nonisolated func write(to url: URL, ofType typeName: String, using fileAccess: borrowing FileAccess<DocumentKit.Document>) throws {
+        precondition(fileAccess.document === self)
         let text = unsafe MainActor.unsafeIgnoreActorIsolation {
             if case let .text(buffer) = storage! {
                 buffer.text
@@ -218,37 +220,7 @@ class Document: BaseDocument {
 
     override nonisolated func presentedItemDidChange() {
         Task { @MainActor in
-            // performActivity(withSynchronousWaiting:using:) and performAsynchronousFileAccess(_:) make the reload
-            // wait for the document's other activities and file accesses, like an async save.
-            performActivity(withSynchronousWaiting: false) { [self] activityDone in
-                performAsynchronousFileAccess { [self] fileDone in
-                    defer { fileDone() }
-                    defer { activityDone() }
-
-                    guard let fileURL, let fileType else {
-                        return
-                    }
-
-                    do {
-                        // TODO: it would be nice if coordinate(readingItemAt:options:) didn't block the main thread. There's
-                        // an example of how you might do that in this video at 35:07:
-                        //    https://download.developer.apple.com/videos/wwdc_2011__hd/session_107__autosave_and_versions_in_mac_os_x_10.7_lion.m4v
-                        //
-                        // I attempted to do it, but there were too many concurrency warnings and it wans't worth it.
-                        try NSFileCoordinator(filePresenter: self).coordinate(readingItemAt: fileURL, options: .withoutChanges) { actualURL in
-                            let date = try actualURL.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate!
-
-                            if fileModificationDate == nil || date == fileModificationDate {
-                                return
-                            }
-
-                            try revert(toContentsOf: actualURL, ofType: fileType)
-                        }
-                    } catch {
-                        presentErrorAsSheet(error)
-                    }
-                }
-            }
+            await withRequest { await $0.presentedItemDidChange() }
         }
     }
 
@@ -265,7 +237,7 @@ class Document: BaseDocument {
             do {
                 try FileManager.default.getRelationship(&relationship, of: .trashDirectory, in: .allDomainsMask, toItemAt: newURL)
             } catch {
-                presentErrorAsSheet(error)
+                withRequest { $0.presentErrorAsSheet(error) }
                 return
             }
             
@@ -291,13 +263,5 @@ class Document: BaseDocument {
 
         // Closes all of the document's windows and removes the document from its document controller.
         super.close()
-    }
-
-    func presentErrorAsSheet(_ error: Error) {
-        if let windowForSheet {
-            presentError(error, modalFor: windowForSheet, delegate: nil, didPresent: nil, contextInfo: nil)
-        } else {
-            presentError(error)
-        }
     }
 }
