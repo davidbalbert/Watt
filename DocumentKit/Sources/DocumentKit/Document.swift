@@ -210,6 +210,34 @@ open class Document: BridgeDocument {
   }
 
   // AppKit already holds file access on the standard save path. Don't reacquire it.
+  @available(*, unavailable, message: "Override writeSafely(to:ofType:for:using:) instead")
+  public nonisolated final override func writeSafely(
+    to url: URL, ofType type: String, for operation: SaveOperationType
+  ) throws {
+    try writeSafely(to: url, ofType: type, for: operation, using: FileAccess(self))
+  }
+  open nonisolated func writeSafely(
+    to url: URL, ofType type: String, for operation: SaveOperationType,
+    using fileAccess: borrowing FileAccess<Document>
+  ) throws {
+    precondition(self === fileAccess.document)
+    try super.writeSafely(to: url, ofType: type, for: operation)
+  }
+
+  @available(*, unavailable, message: "Override write(to:ofType:for:originalContentsURL:using:) instead")
+  public nonisolated final override func write(
+    to url: URL, ofType type: String, for operation: SaveOperationType, originalContentsURL original: URL?
+  ) throws {
+    try write(to: url, ofType: type, for: operation, originalContentsURL: original, using: FileAccess(self))
+  }
+  open nonisolated func write(
+    to url: URL, ofType type: String, for operation: SaveOperationType, originalContentsURL original: URL?,
+    using fileAccess: borrowing FileAccess<Document>
+  ) throws {
+    precondition(self === fileAccess.document)
+    try super.write(to: url, ofType: type, for: operation, originalContentsURL: original)
+  }
+
   @available(*, unavailable, message: "Override write(to:ofType:using:) instead")
   public nonisolated final override func write(to url: URL, ofType type: String) throws {
     try write(to: url, ofType: type, using: FileAccess(self))
@@ -220,6 +248,18 @@ open class Document: BridgeDocument {
   ) throws {
     precondition(self === fileAccess.document)
     return try super.write(to: url, ofType: type)
+  }
+
+  // Only the token-based overload consistently runs under file access.
+  @available(*, unavailable, message: "Override updateChangeCount(withToken:for:using:) instead")
+  public final override func updateChangeCount(withToken token: Any, for operation: SaveOperationType) {
+    updateChangeCount(withToken: token, for: operation, using: FileAccess(self))
+  }
+  open func updateChangeCount(
+    withToken token: Any, for operation: SaveOperationType, using fileAccess: borrowing FileAccess<Document>
+  ) {
+    precondition(self === fileAccess.document)
+    super.updateChangeCount(withToken: token, for: operation)
   }
 }
 

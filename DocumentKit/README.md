@@ -19,7 +19,12 @@ Ask: **If AppKit queues this request behind the current operation, can the curre
 * Pass an existing scope `inout` to helpers that request work. Prefer extending the scope when the helper needs its document, so callers can't pass a different one.
 * Inside an activity, use the activity for sheets and file access. Use `continueActivity` around synchronous AppKit calls that themselves request an activity, not to skip the queue for an unrelated event.
 * Inside file access, use `fileAccess.document`. Don't request another access or activity. Nested access returns the activity and result to its completion handler after releasing file access. Pass the activity's `finish` as that handler to end both.
-* In an AppKit override, check what the calling path already holds. The standard save path already holds file access; don't acquire or finish it. The `borrowing FileAccess<DocumentKit.Document>` parameter doesn't prove that AppKit initiated a save. If you override `write(to:ofType:using:)`, check `fileAccess.document === self` before using the receiver. Don't invoke the raw writing hook directly.
+
+## Overriding save methods
+
+On the standard save path, AppKit holds file access when it calls `writeSafely(to:ofType:for:)`, both URL-based `write` methods, and `updateChangeCount(withToken:for:)`. Override the corresponding method with a trailing `using fileAccess: borrowing FileAccess<DocumentKit.Document>` parameter. Check `fileAccess.document === self` before using the receiver. Don't acquire or finish access, or call the raw hooks directly. The defaults forward to AppKit; in particular, call `super` from `writeSafely` to preserve AppKit's safe replacement behavior.
+
+The ordinary `updateChangeCount(_:)` can also run outside file access. Likewise, the default implementation of `canClose` requests an activity, so an override can run before that request. Neither method receives a permission.
 
 ## How work finishes
 
