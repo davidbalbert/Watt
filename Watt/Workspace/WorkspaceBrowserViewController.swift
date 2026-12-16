@@ -6,7 +6,7 @@
 //
 
 import Cocoa
-@_spi(EntryPoints) import DocumentKit
+import DocumentKit
 
 class WorkspaceBrowserViewController: NSViewController {
     enum Errors: Error, LocalizedError {
@@ -435,8 +435,9 @@ class WorkspaceBrowserViewController: NSViewController {
         Task {
             let response: NSApplication.ModalResponse
             if let document {
-                var scope = DocumentScope(document)
-                response = await alert.beginSheetModal(for: window, using: &scope)
+                response = await document.withScope { scope in
+                    await alert.beginSheetModal(for: window, using: &scope)
+                }
             } else {
                 guard window.windowController?.document == nil else { return }
                 response = await (alert as NSAlert).beginSheetModal(for: window)

@@ -6,6 +6,7 @@
 //
 
 import Cocoa
+import DocumentKit
 import os
 
 class WorkspaceFolderDocument: BaseDocument {
@@ -29,7 +30,7 @@ class WorkspaceFolderDocument: BaseDocument {
         }
     }
 
-    override nonisolated func write(to url: URL, ofType typeName: String, using fileAccess: borrowing WriteAccess) throws {
+    override nonisolated func write(to url: URL, ofType typeName: String, using fileAccess: borrowing FileAccess<DocumentKit.Document>) throws {
         precondition(fileAccess.document === self)
     }
 

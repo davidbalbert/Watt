@@ -6,7 +6,7 @@
 //
 
 import Cocoa
-@_spi(EntryPoints) import DocumentKit
+import DocumentKit
 import os
 
 class WorkspaceWindowController: WindowController {
@@ -74,8 +74,9 @@ class WorkspaceWindowController: WindowController {
         super.encodeRestorableState(with: coder)
 
         func restorationURL(_ document: NSDocument) -> URL? {
-            var scope = DocumentScope(document)
-            return scope.performSynchronousFileAccess { fileAccess in fileAccess.fileURL }
+            document.withScope { scope in
+                scope.performSynchronousFileAccess { fileAccess in fileAccess.fileURL }
+            }
         }
 
         let workspaceURL = workspaceDocument.flatMap(restorationURL)

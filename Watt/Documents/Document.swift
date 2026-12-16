@@ -6,7 +6,7 @@
 //
 
 import Cocoa
-@_spi(EntryPoints) import DocumentKit
+import DocumentKit
 import UniformTypeIdentifiers
 import os
 
@@ -126,7 +126,7 @@ class Document: BaseDocument {
 
     // Because canAsynchronouslyWrite(to:ofType:for:) returns true, NSDocument usually calls this on a
     // background thread.
-    override nonisolated func write(to url: URL, ofType typeName: String, using fileAccess: borrowing WriteAccess) throws {
+    override nonisolated func write(to url: URL, ofType typeName: String, using fileAccess: borrowing FileAccess<DocumentKit.Document>) throws {
         precondition(fileAccess.document === self)
         let text = unsafe MainActor.unsafeIgnoreActorIsolation {
             if case let .text(buffer) = storage! {
@@ -220,8 +220,7 @@ class Document: BaseDocument {
 
     override nonisolated func presentedItemDidChange() {
         Task { @MainActor in
-            var scope = DocumentScope(self)
-            await scope.presentedItemDidChange()
+            await withScope { await $0.presentedItemDidChange() }
         }
     }
 
@@ -238,8 +237,7 @@ class Document: BaseDocument {
             do {
                 try FileManager.default.getRelationship(&relationship, of: .trashDirectory, in: .allDomainsMask, toItemAt: newURL)
             } catch {
-                var scope = DocumentScope(self)
-                scope.presentErrorAsSheet(error)
+                withScope { $0.presentErrorAsSheet(error) }
                 return
             }
             

@@ -4,7 +4,7 @@
 //
 
 import XCTest
-@_spi(EntryPoints) import DocumentKit
+import DocumentKit
 @testable import class Watt.Document
 import UniformTypeIdentifiers
 import os
@@ -15,14 +15,15 @@ final class DocumentTests: XCTestCase {
     func testFileAccessReleasesBeforeReturningResult() async throws {
         let doc = try Document(type: UTType.plainText.identifier)
         defer { doc.close() }
-        var scope = DocumentScope(doc)
-        let type: String? = await scope.performAsynchronousFileAccess { fileAccess, finish in
-            let type = fileAccess.fileType
-            finish(fileAccess, type)
+        await doc.withScope { scope in
+            let type: String? = await scope.performAsynchronousFileAccess { fileAccess, finish in
+                let type = fileAccess.fileType
+                finish(fileAccess, type)
+            }
+            XCTAssertEqual(type, UTType.plainText.identifier)
+            let next = scope.performSynchronousFileAccess { $0.fileType }
+            XCTAssertEqual(next, type)
         }
-        XCTAssertEqual(type, UTType.plainText.identifier)
-        let next = scope.performSynchronousFileAccess { $0.fileType }
-        XCTAssertEqual(next, type)
     }
 
     @MainActor
@@ -34,13 +35,14 @@ final class DocumentTests: XCTestCase {
         doc.addWindowController(controller)
         var release: (() -> Void)!
         (doc as NSDocument).performActivity(withSynchronousWaiting: true) { release = $0 }
-        var scope = DocumentScope(doc)
         let cancelled = expectation(description: "stale confirmation cancelled")
-        scope.performActivity(withSynchronousWaiting: false) { activity, finish in
-            Alert().beginSheetModal(for: window, using: activity) { activity, response in
-                XCTAssertEqual(response, .cancel)
-                finish(activity)
-                cancelled.fulfill()
+        doc.withScope { scope in
+            scope.performActivity(withSynchronousWaiting: false) { activity, finish in
+                Alert().beginSheetModal(for: window, using: activity) { activity, response in
+                    XCTAssertEqual(response, .cancel)
+                    finish(activity)
+                    cancelled.fulfill()
+                }
             }
         }
         controller.document = nil
@@ -68,8 +70,9 @@ final class DocumentTests: XCTestCase {
         func present(_ alert: Alert) -> XCTestExpectation {
             let finished = expectation(description: alert.messageText)
             Task { @MainActor in
-                var scope = DocumentScope(doc)
-                let response = await alert.beginSheetModal(for: window, using: &scope)
+                let response = await doc.withScope { scope in
+                    await alert.beginSheetModal(for: window, using: &scope)
+                }
                 XCTAssertEqual(response, .alertFirstButtonReturn)
                 finished.fulfill()
             }
@@ -208,7 +211,7 @@ final class DocumentTests: XCTestCase {
     }
 
     class FailingFirstSaveDocument: PausingDocument {
-        override nonisolated func write(to url: URL, ofType typeName: String, using fileAccess: borrowing WriteAccess) throws {
+        override nonisolated func write(to url: URL, ofType typeName: String, using fileAccess: borrowing FileAccess<DocumentKit.Document>) throws {
             precondition(fileAccess.document === self)
             if shouldPause.withLock({ $0 }) {
                 unblockUserInteraction()

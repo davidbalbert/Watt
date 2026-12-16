@@ -6,9 +6,27 @@ public import SyncBridge
 /// or permission; creating a new scope inside a grant can deadlock.
 public struct DocumentScope<D: NSDocument>: ~Copyable, ~Escapable {
   let owner: D
-  @_spi(EntryPoints) @_lifetime(borrow document)
-  public init(_ document: borrowing D) {
+  @_lifetime(borrow document)
+  fileprivate init(_ document: borrowing D) {
     owner = copy document
+  }
+}
+
+// A protocol extension preserves the concrete document type in the closure.
+extension NSObjectProtocol where Self: NSDocument {
+  /// Start an independent request. Pass the existing scope to helpers instead
+  /// of creating a second scope for work the first request waits for.
+  public func withScope<R>(_ body: (inout DocumentScope<Self>) throws -> R) rethrows -> R {
+    var scope = DocumentScope(self)
+    return try body(&scope)
+  }
+
+  /// Keep one independent request's scope across suspension.
+  @MainActor public func withScope<R>(
+    _ body: @MainActor (inout DocumentScope<Self>) async throws -> R
+  ) async rethrows -> R {
+    var scope = DocumentScope(self)
+    return try await body(&scope)
   }
 }
 
@@ -191,16 +209,14 @@ open class Document: BridgeDocument {
     super.performAsynchronousFileAccess(body)
   }
 
-  public typealias WriteAccess = FileAccess<Document>
-
   // AppKit already holds file access on the standard save path. Don't reacquire it.
   @available(*, unavailable, message: "Override write(to:ofType:using:) instead")
   public nonisolated final override func write(to url: URL, ofType type: String) throws {
-    try write(to: url, ofType: type, using: WriteAccess(self))
+    try write(to: url, ofType: type, using: FileAccess(self))
   }
   open nonisolated func write(
     to url: URL, ofType type: String,
-    using fileAccess: borrowing WriteAccess
+    using fileAccess: borrowing FileAccess<Document>
   ) throws {
     precondition(self === fileAccess.document)
     return try super.write(to: url, ofType: type)
