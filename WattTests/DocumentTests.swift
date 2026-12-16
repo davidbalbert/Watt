@@ -16,9 +16,9 @@ final class DocumentTests: XCTestCase {
         let doc = try Document(type: UTType.plainText.identifier)
         defer { doc.close() }
         var scope = DocumentScope(doc)
-        let type: String? = await scope.performAsynchronousFileAccess { access, finish in
-            let type = access.fileType
-            finish(access, type)
+        let type: String? = await scope.performAsynchronousFileAccess { fileAccess, finish in
+            let type = fileAccess.fileType
+            finish(fileAccess, type)
         }
         XCTAssertEqual(type, UTType.plainText.identifier)
         let next = scope.performSynchronousFileAccess { $0.fileType }

@@ -58,7 +58,6 @@ extension DocumentScope {
   }
 
   @MainActor @_lifetime(self: copy self) public mutating func performActivity<R: Sendable>(
-    withSynchronousWaiting wait: Bool = false,
     _ start: @escaping @once @MainActor (
       consuming Activity<D>, @escaping @once @MainActor (consuming Activity<D>, R) -> Void
     ) -> Void
@@ -66,7 +65,7 @@ extension DocumentScope {
     let doc = owner
     let callback = withoutActuallyDeiniting(start) { Callback($0) }
     return await withCheckedContinuation { result in
-      doc.performActivity(withSynchronousWaiting: wait) { done in
+      doc.performActivity(withSynchronousWaiting: false) { done in
         callback.take()(Activity(doc)) { activity, value in
           precondition(activity.document === doc)
           // Release inline during Save's synchronous wait. Let Save unwind before
@@ -130,35 +129,17 @@ extension Activity {
 }
 
 extension FileAccess {
-  @MainActor public consuming func coordinateReadingItem(
-    at url: URL, options: NSFileCoordinator.ReadingOptions,
-    completionHandler: @escaping @once @MainActor (consuming Self, Error?) -> Void,
-    byAccessor read: @escaping @callable(once) @MainActor (borrowing Self, URL) throws -> Void
-  ) {
+  /// Transfer access to a one-shot callback. Invoking it schedules the body
+  /// through AppKit, even while Save waits synchronously on the main thread.
+  @MainActor public consuming func makeMainThreadCallback<Input: Sendable>(
+    _ body: @escaping @once @MainActor (consuming Self, Input) -> Void
+  ) -> @Sendable (Input) -> Void {
     let doc = document
-    let intent = NSFileAccessIntent.readingIntent(with: url, options: options)
-    let coordinator = NSFileCoordinator(filePresenter: doc)
-    let finished = DispatchSemaphore(value: 0)
-    let finish: @once @MainActor (Error?) -> Void = { error in
-      let access = Self(doc)
-      let failure: Error?
-      do {
-        if let error { throw error }
-        try read(access, intent.url)
-        failure = nil
-      } catch {
-        failure = error
-      }
-      finished.signal()
-      completionHandler(access, failure)
-    }
-    let callback = withoutActuallyDeiniting(finish) { Callback($0) }
-    coordinator.coordinate(with: [intent], queue: OperationQueue()) { error in
-      // Keep coordination alive through the read, even if Save blocks main.
+    let callback = withoutActuallyDeiniting(body) { Callback($0) }
+    return { input in
       doc.continueAsynchronousWorkOnMainThread {
-        MainActor.assumeIsolated { callback.take()(error) }
+        MainActor.assumeIsolated { callback.take()(Self(doc), input) }
       }
-      finished.wait()
     }
   }
 }
