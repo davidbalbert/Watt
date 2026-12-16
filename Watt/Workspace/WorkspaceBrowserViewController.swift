@@ -435,8 +435,8 @@ class WorkspaceBrowserViewController: NSViewController {
         Task {
             let response: NSApplication.ModalResponse
             if let document {
-                response = await document.withScope { scope in
-                    await alert.beginSheetModal(for: window, using: &scope)
+                response = await document.withRequest { request in
+                    await alert.beginSheetModal(for: window, using: &request)
                 }
             } else {
                 guard window.windowController?.document == nil else { return }

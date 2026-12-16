@@ -15,13 +15,13 @@ final class DocumentTests: XCTestCase {
     func testFileAccessReleasesBeforeReturningResult() async throws {
         let doc = try Document(type: UTType.plainText.identifier)
         defer { doc.close() }
-        await doc.withScope { scope in
-            let type: String? = await scope.performAsynchronousFileAccess { fileAccess, finish in
+        await doc.withRequest { request in
+            let type: String? = await request.performAsynchronousFileAccess { fileAccess, finish in
                 let type = fileAccess.fileType
                 finish(fileAccess, type)
             }
             XCTAssertEqual(type, UTType.plainText.identifier)
-            let next = scope.performSynchronousFileAccess { $0.fileType }
+            let next = request.performSynchronousFileAccess { $0.fileType }
             XCTAssertEqual(next, type)
         }
     }
@@ -36,8 +36,8 @@ final class DocumentTests: XCTestCase {
         var release: (() -> Void)!
         (doc as NSDocument).performActivity(withSynchronousWaiting: true) { release = $0 }
         let cancelled = expectation(description: "stale confirmation cancelled")
-        doc.withScope { scope in
-            scope.performActivity(withSynchronousWaiting: false) { activity, finish in
+        doc.withRequest { request in
+            request.performActivity(withSynchronousWaiting: false) { activity, finish in
                 Alert().beginSheetModal(for: window, using: activity) { activity, response in
                     XCTAssertEqual(response, .cancel)
                     finish(activity)
@@ -70,8 +70,8 @@ final class DocumentTests: XCTestCase {
         func present(_ alert: Alert) -> XCTestExpectation {
             let finished = expectation(description: alert.messageText)
             Task { @MainActor in
-                let response = await doc.withScope { scope in
-                    await alert.beginSheetModal(for: window, using: &scope)
+                let response = await doc.withRequest { request in
+                    await alert.beginSheetModal(for: window, using: &request)
                 }
                 XCTAssertEqual(response, .alertFirstButtonReturn)
                 finished.fulfill()

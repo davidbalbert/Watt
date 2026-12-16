@@ -220,7 +220,7 @@ class Document: BaseDocument {
 
     override nonisolated func presentedItemDidChange() {
         Task { @MainActor in
-            await withScope { await $0.presentedItemDidChange() }
+            await withRequest { await $0.presentedItemDidChange() }
         }
     }
 
@@ -237,7 +237,7 @@ class Document: BaseDocument {
             do {
                 try FileManager.default.getRelationship(&relationship, of: .trashDirectory, in: .allDomainsMask, toItemAt: newURL)
             } catch {
-                withScope { $0.presentErrorAsSheet(error) }
+                withRequest { $0.presentErrorAsSheet(error) }
                 return
             }
             

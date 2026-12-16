@@ -13,7 +13,7 @@ extension Logger {
     static let documentLog = Logger(type: BaseDocument.self).enabled(false)
 }
 
-extension DocumentScope where D: BaseDocument {
+extension DocumentRequest where D: BaseDocument {
     @MainActor mutating func presentErrorAsSheet(_ error: Error) {
         performActivity(withSynchronousWaiting: false) { activity, finish in
             let document = activity.document

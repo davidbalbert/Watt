@@ -1,7 +1,7 @@
 import Cocoa
 import DocumentKit
 
-extension DocumentScope where D == Document {
+extension DocumentRequest where D == Document {
     @MainActor mutating func presentedItemDidChange() async {
         let failure: Error? = await performActivity { activity, finishActivity in
             activity.performAsynchronousFileAccess(completionHandler: finishActivity) { fileAccess, finishAccess in

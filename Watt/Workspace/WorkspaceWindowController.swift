@@ -74,8 +74,8 @@ class WorkspaceWindowController: WindowController {
         super.encodeRestorableState(with: coder)
 
         func restorationURL(_ document: NSDocument) -> URL? {
-            document.withScope { scope in
-                scope.performSynchronousFileAccess { fileAccess in fileAccess.fileURL }
+            document.withRequest { request in
+                request.performSynchronousFileAccess { fileAccess in fileAccess.fileURL }
             }
         }
 
