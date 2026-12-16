@@ -5,8 +5,7 @@ on:
     branches: [main]
   pull_request:
 
-# A new push to a PR cancels that PR's older run. Runs on main always finish
-# so they can save the compilation cache.
+# A new push to a PR cancels that PR's older run.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -19,34 +18,25 @@ jobs:
         with:
           submodules: true
 
-      - name: Set up cache paths
-        id: xcode
-        run: |
-          echo "PACKAGES_DIR=$RUNNER_TEMP/packages" >> "$GITHUB_ENV"
-          echo "CAS_DIR=$RUNNER_TEMP/compilation-cache" >> "$GITHUB_ENV"
-          echo "version=$(xcodebuild -version | awk 'NR==1{v=$2} NR==2{b=$3} END{print v "-" b}')" >> "$GITHUB_OUTPUT"
-
       - name: Cache Swift packages
         uses: actions/cache@v6
         with:
-          path: ${{ env.PACKAGES_DIR }}
+          path: ${{ runner.temp }}/packages
           key: packages-${{ hashFiles('Watt.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
 
-      # Compiled output is keyed by input contents, so a cache from any earlier
-      # main build is safe to reuse. Only main saves, so PRs don't fill the quota.
-      - name: Restore compilation cache
-        uses: actions/cache/restore@v6
-        with:
-          path: ${{ env.CAS_DIR }}
-          key: compilation-cache-${{ steps.xcode.outputs.version }}-${{ github.sha }}
-          restore-keys: compilation-cache-${{ steps.xcode.outputs.version }}-
+      - name: Install Swift snapshot for @once
+        run: |
+          snapshot=swift-DEVELOPMENT-SNAPSHOT-2026-12-11-a
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 "https://download.swift.org/development/xcode/$snapshot/$snapshot-osx.pkg" -o swift.pkg
+          echo 'fbf6552b29e8dad9d27c7f926f5d7349560ccc077ff95780b74c0681aab179aa  swift.pkg' | shasum -a 256 -c -
+          sudo installer -pkg swift.pkg -target /
+          rm swift.pkg
+          echo "SNAPSHOT_SWIFTC=/Library/Developer/Toolchains/$snapshot.xctoolchain/usr/bin/swiftc" >> "$GITHUB_ENV"
 
       - name: Build unit tests
         run: |
-          # -driver-batch-count keeps Swift's file groups stable for cache reuse
-          # across the 3- and 5-core runners we've seen. We use five batches to give
-          # the larger runner enough work without changing either runner's job limit.
-          swift_flags='OTHER_SWIFT_FLAGS=$(inherited) -driver-batch-count 5'
+          # The snapshot asserts on isolated deinitializers in batch mode.
           set -o pipefail
           xcodebuild build-for-testing \
             -project Watt.xcodeproj \
@@ -54,23 +44,16 @@ jobs:
             -destination 'platform=macOS' \
             -showBuildTimingSummary \
             -derivedDataPath "$RUNNER_TEMP/watt-derived-data" \
-            -clonedSourcePackagesDirPath "$PACKAGES_DIR" \
+            -clonedSourcePackagesDirPath "$RUNNER_TEMP/packages" \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGN_IDENTITY=- \
             COMPILER_INDEX_STORE_ENABLE=NO \
-            COMPILATION_CACHE_ENABLE_CACHING=YES \
-            "$swift_flags" \
-            COMPILATION_CACHE_CAS_PATH="$CAS_DIR"
+            SWIFT_EXEC="$SNAPSHOT_SWIFTC" \
+            SWIFT_COMPILATION_MODE=wholemodule \
+            'OTHER_SWIFT_FLAGS=$(inherited) -no-emit-module-separately-wmo'
 
       - name: Run unit tests
         run: |
           xcodebuild test-without-building \
             -xctestrun "$RUNNER_TEMP/watt-derived-data/Build/Products/"*.xctestrun \
             -destination 'platform=macOS'
-
-      - name: Save compilation cache
-        if: github.ref == 'refs/heads/main'
-        uses: actions/cache/save@v6
-        with:
-          path: ${{ env.CAS_DIR }}
-          key: compilation-cache-${{ steps.xcode.outputs.version }}-${{ github.sha }}
