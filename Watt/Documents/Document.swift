@@ -18,6 +18,9 @@ class Document: BaseDocument {
     var storage: DocumentStorage?
     var documentViewControllers: [DocumentViewController] = []
 
+    // AppKit calls read(from:ofType:) during revert. Reuse the text from the coordinated read.
+    private var externalText: Rope?
+
     override class func canConcurrentlyReadDocuments(ofType typeName: String) -> Bool {
         true
     }
@@ -42,6 +45,11 @@ class Document: BaseDocument {
         let type = UTType(typeName)
         assert(type == .plainText || type!.isSubtype(of: .plainText))
         storage = .text(Buffer())
+    }
+
+    private nonisolated func readText(from url: URL) throws -> Rope {
+        var encoding: String.Encoding = .utf8
+        return try Rope(String(contentsOf: url, usedEncoding: &encoding))
     }
 
     // When canConcurrentlyReadDocuments(ofType:) returns true, the document is initialized and read
@@ -75,9 +83,8 @@ class Document: BaseDocument {
 
             switch (storage, isTextFile(url, typeName)) {
             case let (.text(buffer), true):
-                var encoding: String.Encoding = .utf8
-                let string = try String(contentsOf: url, usedEncoding: &encoding)
-                buffer.replaceContents(with: string, language: type.language ?? .plainText)
+                let text = try externalText ?? readText(from: url)
+                buffer.replaceContents(with: text, language: type.language ?? .plainText)
             case (.text, false):
                 assertionFailure("Switching from text to generic isn't supported yet")
             case (.generic, true):
@@ -236,20 +243,25 @@ class Document: BaseDocument {
                     // A save can block the main thread until this activity ends.
                     // continueAsynchronousWorkOnMainThread can run the reload even then.
                     let intent = NSFileAccessIntent.readingIntent(with: fileURL, options: .withoutChanges)
-                    NSFileCoordinator(filePresenter: self).coordinate(with: [intent], queue: OperationQueue()) { [self] error in
+                    NSFileCoordinator(filePresenter: self).coordinate(with: [intent], queue: OperationQueue()) { [self, fileModificationDate] error in
+                        let reload = Result<(URL, Rope?)?, Error> {
+                            if let error { throw error }
+                            var url = intent.url
+                            url.removeCachedResourceValue(forKey: .contentModificationDateKey)
+                            guard let date = try url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
+                                  let fileModificationDate, date != fileModificationDate else { return nil }
+                            guard isTextFile(url, fileType) else { return (url, nil) }
+                            return try (url, readText(from: url))
+                        }
+
                         let reloaded = DispatchSemaphore(value: 0)
                         continueAsynchronousWorkOnMainThread { [self] in
                             // AppKit always runs this block on the main thread, but doesn't annotate it @MainActor.
                             MainActor.assumeIsolated {
                                 do {
-                                    if let error {
-                                        throw error
-                                    }
-
-                                    var url = intent.url
-                                    url.removeCachedResourceValue(forKey: .contentModificationDateKey)
-                                    if let date = try url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
-                                       let fileModificationDate, date != fileModificationDate {
+                                    if let (url, text) = try reload.get() {
+                                        externalText = text
+                                        defer { externalText = nil }
                                         try revert(toContentsOf: url, ofType: fileType)
                                     }
 
@@ -269,7 +281,7 @@ class Document: BaseDocument {
                             reloaded.signal()
                         }
                         // Returning from this closure ends coordinated access. Without the wait,
-                        // another writer could change the file before the main thread reads it.
+                        // another writer could change the file before the main thread finishes the revert.
                         reloaded.wait()
                     }
                 }
