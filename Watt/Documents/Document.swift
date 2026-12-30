@@ -46,7 +46,8 @@ class Document: BaseDocument {
         var externalBackupError: Error?
     }
 
-    private var isReloadingExternalChange = false
+    // AppKit calls read(from:ofType:) during revert. Reuse the text from the coordinated read.
+    private var externalText: Rope?
     private var externalChange: ExternalChange?
     private var backupBeforeWriting: (text: Rope, error: Error?)?
 
@@ -116,6 +117,11 @@ class Document: BaseDocument {
         storage = .text(Buffer())
     }
 
+    private nonisolated func readText(from url: URL) throws -> Rope {
+        var encoding: String.Encoding = .utf8
+        return try Rope(String(contentsOf: url, usedEncoding: &encoding))
+    }
+
     // When canConcurrentlyReadDocuments(ofType:) returns true, the document is initialized and read
     // on a background thread, and then transfered to the main thread to present UI.
     //
@@ -147,24 +153,23 @@ class Document: BaseDocument {
 
             switch (storage, isTextFile(url, typeName)) {
             case let (.text(buffer), true):
-                var encoding: String.Encoding = .utf8
-                let string = try String(contentsOf: url, usedEncoding: &encoding)
-                if isReloadingExternalChange {
+                let text = try externalText ?? readText(from: url)
+                if externalText != nil {
                     var change = ExternalChange(text: buffer.text, needsNotice: hasChangesSinceExplicitSave)
-                    if buffer.text != Rope(string) {
+                    if buffer.text != text {
                         if let backupBeforeWriting, backupBeforeWriting.text == buffer.text {
                             change.backupError = backupBeforeWriting.error
                         } else {
                             do { try preserveVersion(of: buffer.text, at: url) }
                             catch { change.backupError = error }
                         }
-                        do { try preserveVersion(of: Rope(string), at: url) }
+                        do { try preserveVersion(of: text, at: url) }
                         catch { change.externalBackupError = error }
                     }
                     externalChange = change
                     backupBeforeWriting = nil
                 }
-                buffer.replaceContents(with: string, language: type.language ?? .plainText)
+                buffer.replaceContents(with: text, language: type.language ?? .plainText)
             case (.text, false):
                 assertionFailure("Switching from text to generic isn't supported yet")
             case (.generic, true):
@@ -385,22 +390,25 @@ class Document: BaseDocument {
                     // Adding both versions needs write access, even though the
                     // document's file itself is only read.
                     let intent = NSFileAccessIntent.writingIntent(with: fileURL, options: [])
-                    NSFileCoordinator(filePresenter: self).coordinate(with: [intent], queue: OperationQueue()) { [self] error in
+                    NSFileCoordinator(filePresenter: self).coordinate(with: [intent], queue: OperationQueue()) { [self, fileModificationDate] error in
+                        let reload = Result<(URL, Rope?)?, Error> {
+                            if let error { throw error }
+                            var url = intent.url
+                            url.removeCachedResourceValue(forKey: .contentModificationDateKey)
+                            guard let date = try url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
+                                  let fileModificationDate, date != fileModificationDate else { return nil }
+                            guard isTextFile(url, fileType) else { return (url, nil) }
+                            return try (url, readText(from: url))
+                        }
+
                         let reloaded = DispatchSemaphore(value: 0)
                         continueAsynchronousWorkOnMainThread { [self] in
                             // AppKit always runs this block on the main thread, but doesn't annotate it @MainActor.
                             MainActor.assumeIsolated {
                                 do {
-                                    if let error {
-                                        throw error
-                                    }
-
-                                    var url = intent.url
-                                    url.removeCachedResourceValue(forKey: .contentModificationDateKey)
-                                    if let date = try url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
-                                       let fileModificationDate, date != fileModificationDate {
-                                        isReloadingExternalChange = true
-                                        defer { isReloadingExternalChange = false }
+                                    if let (url, text) = try reload.get() {
+                                        externalText = text
+                                        defer { externalText = nil }
                                         try revert(toContentsOf: url, ofType: fileType)
                                     }
 
@@ -411,8 +419,7 @@ class Document: BaseDocument {
                             }
                             reloaded.signal()
                         }
-                        // Returning from this closure ends coordinated access. Without the wait,
-                        // another writer could change the file before the main thread reads it.
+                        // Keep coordinated access through version backup and revert.
                         reloaded.wait()
                     }
                 }

@@ -156,11 +156,11 @@ class Buffer {
     // Then we can get rid of BufferDelegate.bufferDidReload(_:) and use whatever smarts we have
     // in TextView.layoutManager(_:buffer:contentsDidChangeFrom:to:withDelta:) to keep selections
     // that are still valid in the right place.
-    func replaceContents(with string: String, language: Language) {
+    func replaceContents(with text: Rope, language: Language) {
         // use _language instead of language so that we don't trigger a highlight until
         // after replacing content.
         self._language = language
-        contents = AttributedRope(string)
+        contents = AttributedRope(text)
 
         for delegate in delegates {
             delegate.bufferDidReload(self)
