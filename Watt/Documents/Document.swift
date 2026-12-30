@@ -17,6 +17,12 @@ enum DocumentStorage {
 
 class Document: BaseDocument {
     var storage: DocumentStorage?
+    weak var activeTextView: TextView? {
+        didSet {
+            if oldValue !== activeTextView { typingRun = nil }
+        }
+    }
+    weak var typingRun: TextEdit?
     var documentViewControllers: [DocumentViewController] = []
     // Shared by window snapshots so an untitled document split across windows
     // restores as one buffer, rather than several independent copies.
@@ -164,10 +170,20 @@ class Document: BaseDocument {
                 updateChangeCount(withToken: pendingSave.token, for: pendingSave.operation)
                 return
             }
+            if change == .changeCleared { typingRun = nil }
             willChangeValue(forKey: #keyPath(isDocumentEdited))
             super.updateChangeCount(change)
             didChangeValue(forKey: #keyPath(isDocumentEdited))
         }
+    }
+
+    override func changeCountToken(for saveOperation: NSDocument.SaveOperationType) -> Any {
+        if let view = activeTextView, view.composition != nil {
+            view.unmarkText()
+            view.inputContext?.discardMarkedText()
+        }
+        typingRun = nil
+        return super.changeCountToken(for: saveOperation)
     }
 
     override func updateChangeCount(withToken token: Any, for saveOperation: NSDocument.SaveOperationType) {
@@ -236,6 +252,7 @@ class Document: BaseDocument {
             switch (storage, isTextFile(url, typeName)) {
             case let (.text(buffer), true):
                 let text = try externalText ?? readText(from: url)
+                activeTextView?.composition = nil
                 buffer.replaceContents(with: text, language: type.language ?? .plainText)
             case (.text, false):
                 assertionFailure("Switching from text to generic isn't supported yet")
@@ -319,7 +336,7 @@ class Document: BaseDocument {
     func makeDocumentViewController() -> DocumentViewController {
         switch storage! {
         case let .text(buffer):
-            TextDocumentViewController(buffer: buffer)
+            TextDocumentViewController(document: self, buffer: buffer)
         case let .generic(url):
             GenericDocumentViewController(url: url)
         }
