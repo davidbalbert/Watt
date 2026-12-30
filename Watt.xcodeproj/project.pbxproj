@@ -11,6 +11,7 @@
 		63359A3E2AA9115100082762 /* TreeSitterC in Frameworks */ = {isa = PBXBuildFile; productRef = 63359A3D2AA9115100082762 /* TreeSitterC */; };
 		634A70A22B1F79CB00BDD0D3 /* CwlPreconditionTesting in Frameworks */ = {isa = PBXBuildFile; productRef = 634A70A12B1F79CB00BDD0D3 /* CwlPreconditionTesting */; };
 		635F815B2AA9198200553E23 /* TreeSitterObjC in Frameworks */ = {isa = PBXBuildFile; productRef = 635F815A2AA9198200553E23 /* TreeSitterObjC */; };
+		2BBCA5AE2DD1702000C6AB11 /* DocumentKit in Frameworks */ = {isa = PBXBuildFile; productRef = 2BBCA5AE2DD1702000C6AB12 /* DocumentKit */; };
 		63C2C0422B4D97E700BFB976 /* Tree in Frameworks */ = {isa = PBXBuildFile; productRef = 63C2C0412B4D97E700BFB976 /* Tree */; };
 		63DD20E72B76BBE500E55747 /* OrderedCollections in Frameworks */ = {isa = PBXBuildFile; productRef = 63DD20E62B76BBE500E55747 /* OrderedCollections */; };
 		63E32EB22AF3F51600EDB062 /* StandardKeyBindingResponder in Frameworks */ = {isa = PBXBuildFile; productRef = 63E32EB12AF3F51600EDB062 /* StandardKeyBindingResponder */; };
@@ -46,6 +47,7 @@
 		6396DD292B434E55000F85D1 /* README.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = README.md; sourceTree = "<group>"; };
 		6396DD2C2B435273000F85D1 /* ACKNOWLEDGEMENTS.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = ACKNOWLEDGEMENTS.md; sourceTree = "<group>"; };
 		6396DEFD2AA9074D00B1D03B /* TreeSitterLanguages */ = {isa = PBXFileReference; lastKnownFileType = wrapper; path = TreeSitterLanguages; sourceTree = "<group>"; };
+		2BBCA5AE2DD1702000C6AB13 /* DocumentKit */ = {isa = PBXFileReference; lastKnownFileType = wrapper; path = DocumentKit; sourceTree = "<group>"; };
 		63E32EAF2AF3ECA700EDB062 /* StandardKeyBindingResponder */ = {isa = PBXFileReference; lastKnownFileType = wrapper; path = StandardKeyBindingResponder; sourceTree = "<group>"; };
 		63F25BDA2A68409700DEACCF /* LLDBInitFile */ = {isa = PBXFileReference; lastKnownFileType = text; path = LLDBInitFile; sourceTree = "<group>"; };
 /* End PBXFileReference section */
@@ -78,6 +80,7 @@
 				63206D362BAB635500CAFBC4 /* Motion in Frameworks */,
 				63E32EB22AF3F51600EDB062 /* StandardKeyBindingResponder in Frameworks */,
 				635F815B2AA9198200553E23 /* TreeSitterObjC in Frameworks */,
+				2BBCA5AE2DD1702000C6AB11 /* DocumentKit in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -113,6 +116,7 @@
 				63F25BDA2A68409700DEACCF /* LLDBInitFile */,
 				63E32EAF2AF3ECA700EDB062 /* StandardKeyBindingResponder */,
 				6396DEFD2AA9074D00B1D03B /* TreeSitterLanguages */,
+				2BBCA5AE2DD1702000C6AB13 /* DocumentKit */,
 				6396DD2C2B435273000F85D1 /* ACKNOWLEDGEMENTS.md */,
 				6396DD292B434E55000F85D1 /* README.md */,
 				6384CA642B1959610087FC14 /* lldb_utils.py */,
@@ -160,6 +164,7 @@
 				63F30E662AA90012009929F7 /* TreeSitter */,
 				63359A3D2AA9115100082762 /* TreeSitterC */,
 				635F815A2AA9198200553E23 /* TreeSitterObjC */,
+				2BBCA5AE2DD1702000C6AB12 /* DocumentKit */,
 				63E32EB12AF3F51600EDB062 /* StandardKeyBindingResponder */,
 				63C2C0412B4D97E700BFB976 /* Tree */,
 				63DD20E62B76BBE500E55747 /* OrderedCollections */,
@@ -672,6 +677,10 @@
 /* End XCRemoteSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
+		2BBCA5AE2DD1702000C6AB12 /* DocumentKit */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = DocumentKit;
+		};
 		63206D352BAB635500CAFBC4 /* Motion */ = {
 			isa = XCSwiftPackageProductDependency;
 			package = 63206D342BAB635500CAFBC4 /* XCRemoteSwiftPackageReference "Motion" */;
