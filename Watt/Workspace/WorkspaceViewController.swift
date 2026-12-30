@@ -43,4 +43,15 @@ class WorkspaceViewController: NSSplitViewController {
         addSplitViewItem(sidebarItem)
         addSplitViewItem(documentItem)
     }
+
+    override func toggleSidebar(_ sender: Any?) {
+        // When the browser has focus, AppKit hands it to the window as the sidebar collapses.
+        // Give it to the document instead, so you can keep typing.
+        if !splitViewItems[0].isCollapsed, let window = view.window, let responder = window.firstResponder as? NSView, responder.isDescendant(of: browserViewController.view) {
+            let textView = (documentPaneViewController.documentViewController?.view as? NSScrollView)?.documentView
+            window.makeFirstResponder(textView ?? documentPaneViewController.view)
+        }
+
+        super.toggleSidebar(sender)
+    }
 }
