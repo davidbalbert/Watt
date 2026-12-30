@@ -6,6 +6,7 @@
 //
 
 import Cocoa
+import DocumentKit
 import UniformTypeIdentifiers
 import os
 
@@ -125,7 +126,8 @@ class Document: BaseDocument {
 
     // Because canAsynchronouslyWrite(to:ofType:for:) returns true, NSDocument usually calls this on a
     // background thread.
-    override nonisolated func write(to url: URL, ofType typeName: String) throws {
+    override nonisolated func write(to url: URL, ofType typeName: String, using fileAccess: borrowing FileAccess<DocumentKit.Document>) throws {
+        precondition(fileAccess.document === self)
         let text = unsafe MainActor.unsafeIgnoreActorIsolation {
             if case let .text(buffer) = storage! {
                 buffer.text
@@ -218,62 +220,7 @@ class Document: BaseDocument {
 
     override nonisolated func presentedItemDidChange() {
         Task { @MainActor in
-            // performActivity(withSynchronousWaiting:using:) and performAsynchronousFileAccess(_:) make the reload
-            // wait for the document's other activities and file accesses, like an async save.
-            performActivity(withSynchronousWaiting: false) { [self] activityDone in
-                performAsynchronousFileAccess { [self] fileDone in
-                    guard let fileURL, let fileType else {
-                        fileDone()
-                        activityDone()
-                        return
-                    }
-
-                    // It's safe to capture these non-Sendable handlers because the background queue
-                    // only passes them back to the main thread, where we call each one exactly once.
-                    nonisolated(unsafe) let fileDone = fileDone
-                    nonisolated(unsafe) let activityDone = activityDone
-
-                    // A save can block the main thread until this activity ends.
-                    // continueAsynchronousWorkOnMainThread can run the reload even then.
-                    let intent = NSFileAccessIntent.readingIntent(with: fileURL, options: .withoutChanges)
-                    NSFileCoordinator(filePresenter: self).coordinate(with: [intent], queue: OperationQueue()) { [self] error in
-                        let reloaded = DispatchSemaphore(value: 0)
-                        continueAsynchronousWorkOnMainThread { [self] in
-                            // AppKit always runs this block on the main thread, but doesn't annotate it @MainActor.
-                            MainActor.assumeIsolated {
-                                do {
-                                    if let error {
-                                        throw error
-                                    }
-
-                                    var url = intent.url
-                                    url.removeCachedResourceValue(forKey: .contentModificationDateKey)
-                                    if let date = try url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
-                                       let fileModificationDate, date != fileModificationDate {
-                                        try revert(toContentsOf: url, ofType: fileType)
-                                    }
-
-                                    fileDone()
-                                    activityDone()
-                                } catch {
-                                    fileDone()
-                                    activityDone()
-                                    // Let a save waiting in AppKit's modal loop resume before requesting the sheet activity.
-                                    DispatchQueue.main.async { [self] in
-                                        performActivity(withSynchronousWaiting: false) { [self] activityDone in
-                                            presentErrorAsSheet(error, completion: activityDone)
-                                        }
-                                    }
-                                }
-                            }
-                            reloaded.signal()
-                        }
-                        // Returning from this closure ends coordinated access. Without the wait,
-                        // another writer could change the file before the main thread reads it.
-                        reloaded.wait()
-                    }
-                }
-            }
+            await withRequest { await $0.presentedItemDidChange() }
         }
     }
 
@@ -290,9 +237,7 @@ class Document: BaseDocument {
             do {
                 try FileManager.default.getRelationship(&relationship, of: .trashDirectory, in: .allDomainsMask, toItemAt: newURL)
             } catch {
-                performActivity(withSynchronousWaiting: false) { [self] activityDone in
-                    presentErrorAsSheet(error, completion: activityDone)
-                }
+                withRequest { $0.presentErrorAsSheet(error) }
                 return
             }
             

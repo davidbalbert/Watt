@@ -6,6 +6,7 @@
 //
 
 import Cocoa
+import DocumentKit
 
 class WorkspaceBrowserViewController: NSViewController {
     enum Errors: Error, LocalizedError {
@@ -404,7 +405,7 @@ class WorkspaceBrowserViewController: NSViewController {
             informativeText = String(localized: "The selected items will be moved to the Trash.")
         }
 
-        let alert = NSAlert()
+        let alert = Alert()
         alert.messageText = messageText
         alert.informativeText = informativeText
         alert.alertStyle = .warning
@@ -432,19 +433,14 @@ class WorkspaceBrowserViewController: NSViewController {
         let window = view.window!
         let document = window.windowController?.document as? NSDocument
         Task {
-            let response: NSApplication.ModalResponse = await withCheckedContinuation { continuation in
-                if let document {
-                    document.performActivity(withSynchronousWaiting: false) { activityDone in
-                        alert.beginSheetModal(for: window) { response in
-                            activityDone()
-                            continuation.resume(returning: response)
-                        }
-                    }
-                } else {
-                    alert.beginSheetModal(for: window) { response in
-                        continuation.resume(returning: response)
-                    }
+            let response: NSApplication.ModalResponse
+            if let document {
+                response = await document.withRequest { request in
+                    await alert.beginSheetModal(for: window, using: &request)
                 }
+            } else {
+                guard window.windowController?.document == nil else { return }
+                response = await (alert as NSAlert).beginSheetModal(for: window)
             }
             guard response == .alertFirstButtonReturn else {
                 return
