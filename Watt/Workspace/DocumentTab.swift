@@ -19,7 +19,8 @@ final class DocumentTab {
     }
 }
 
-final class DocumentTabView: NSView {
+final class DocumentTabView: NSView, NSDraggingSource {
+    static let pasteboardType = NSPasteboard.PasteboardType("com.davidbalbert.Watt.document-tab")
     static let height: CGFloat = 28
 
     let tab: DocumentTab
@@ -29,7 +30,9 @@ final class DocumentTabView: NSView {
     private let closeButton = NSButton(title: "×", target: nil, action: nil)
     private var observations: [NSKeyValueObservation] = []
     private var hovering = false
+    private var mouseDownLocation: NSPoint?
     private let isNativeProxy: Bool
+    private var dragging = false
 
     var isSelected = false {
         didSet {
@@ -153,14 +156,16 @@ final class DocumentTabView: NSView {
         let focused = pane?.editor?.focusedPane === pane && active
         nameField.textColor = isSelected && focused ? .labelColor : .secondaryLabelColor
         nameField.font = .systemFont(ofSize: 12, weight: isSelected && focused ? .medium : .regular)
-        closeButton.isHidden = !hovering && !(isSelected && focused)
+        proxy.isHidden = dragging
+        nameField.isHidden = dragging
+        closeButton.isHidden = dragging || (!hovering && !(isSelected && focused))
         needsDisplay = true
     }
 
     override func draw(_ dirtyRect: NSRect) {
         let pixel = 1 / (window?.backingScaleFactor ?? 2)
-        if isSelected {
-            (pane?.contentBackgroundColor ?? .textBackgroundColor).setFill()
+        if isSelected || dragging {
+            (dragging ? NSColor.editorTabHover : pane?.contentBackgroundColor ?? .textBackgroundColor).setFill()
             bounds.fill()
             NSColor.editorSeparator.setStroke()
             let path = NSBezierPath()
@@ -169,21 +174,24 @@ final class DocumentTabView: NSView {
             path.move(to: NSPoint(x: bounds.width - pixel / 2, y: 0))
             path.line(to: NSPoint(x: bounds.width - pixel / 2, y: bounds.height))
             path.lineWidth = pixel
+            if dragging { path.setLineDash([3, 3], count: 2, phase: 0) }
             path.stroke()
-            let active = window?.isMainWindow == true && NSApp.isActive
-            let focused = pane?.editor?.focusedPane === pane && active
-            let color = focused ? NSColor.editorTabFocus : NSColor.editorTabUnfocused
-            color.withAlphaComponent(active ? 1 : 0.45).setFill()
-            NSRect(x: 0, y: 0, width: bounds.width, height: 2).fill()
+            if !dragging {
+                let active = window?.isMainWindow == true && NSApp.isActive
+                let focused = pane?.editor?.focusedPane === pane && active
+                let color = focused ? NSColor.editorTabFocus : NSColor.editorTabUnfocused
+                color.withAlphaComponent(active ? 1 : 0.45).setFill()
+                NSRect(x: 0, y: 0, width: bounds.width, height: 2).fill()
+            }
         } else if hovering {
             NSColor.editorTabHover.setFill()
             bounds.fill()
         }
         NSColor.editorSeparator.setFill()
-        if !isSelected {
+        if !isSelected || dragging {
             NSRect(x: 0, y: bounds.height - pixel, width: bounds.width, height: pixel).fill()
         }
-        if showsTrailingSeparator {
+        if showsTrailingSeparator && !dragging {
             NSRect(x: userInterfaceLayoutDirection == .rightToLeft ? 0 : bounds.width - pixel,
                    y: 8, width: pixel, height: bounds.height - 16).fill()
         }
@@ -211,7 +219,48 @@ final class DocumentTabView: NSView {
 
     override func menu(for event: NSEvent) -> NSMenu? { pane?.editor?.tabMenu(for: tab) }
 
-    override func mouseDown(with event: NSEvent) { pane?.select(tab) }
+    override func mouseDown(with event: NSEvent) {
+        pane?.select(tab)
+        mouseDownLocation = event.locationInWindow
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let start = mouseDownLocation, hypot(event.locationInWindow.x - start.x, event.locationInWindow.y - start.y) > 4 else { return }
+        mouseDownLocation = nil
+        let item = NSPasteboardItem()
+        item.setString(tab.id.uuidString, forType: Self.pasteboardType)
+        let draggingItem = NSDraggingItem(pasteboardWriter: item)
+        let image = NSImage(size: bounds.size)
+        closeButton.isHidden = true
+        image.lockFocus()
+        if let rep = bitmapImageRepForCachingDisplay(in: bounds) {
+            cacheDisplay(in: bounds, to: rep)
+            rep.draw(in: bounds)
+        }
+        image.unlockFocus()
+        // AppKit supplies the drag shadow. Keep the actual tab silhouette and
+        // leave a quiet slot behind instead of showing two selected tabs.
+        draggingItem.setDraggingFrame(bounds.offsetBy(dx: 0, dy: -2), contents: image)
+        dragging = true
+        update()
+        beginDraggingSession(with: [draggingItem], event: event, source: self)
+    }
+
+    func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
+        context == .withinApplication ? .move : []
+    }
+
+    func draggingSession(_ session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation) {
+        dragging = false
+        update()
+        // Escape cancels without tearing the tab off. A rejected drop over an existing
+        // window is also a cancellation, not a request for another window.
+        let cancelled = NSApp.currentEvent.map { ($0.type == .keyDown || $0.type == .keyUp) && $0.keyCode == 53 } ?? false
+        if operation.isEmpty, !cancelled,
+           !NSApp.windows.contains(where: { $0.isVisible && $0.frame.contains(screenPoint) }) {
+            pane?.editor?.moveToNewWindow(tab, at: screenPoint)
+        }
+    }
 
     override func accessibilityPerformPress() -> Bool { pane?.select(tab); return true }
 

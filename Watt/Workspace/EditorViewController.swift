@@ -51,20 +51,20 @@ final class EditorViewController: NSViewController, NSSplitViewDelegate {
     }
 
     @discardableResult
-    func open(_ document: Document, in pane: DocumentPaneViewController? = nil) -> DocumentTab {
+    func open(_ document: Document, in pane: DocumentPaneViewController? = nil, at index: Int? = nil) -> DocumentTab {
         let pane = pane ?? focusedPane
         if let existing = pane.tabs.first(where: { $0.document === document }) {
             pane.select(existing)
             return existing
         }
-        return createTab(for: document, in: pane)
+        return createTab(for: document, in: pane, at: index)
     }
 
     @discardableResult
-    func createTab(for document: Document, in pane: DocumentPaneViewController? = nil) -> DocumentTab {
+    func createTab(for document: Document, in pane: DocumentPaneViewController? = nil, at index: Int? = nil) -> DocumentTab {
         let pane = pane ?? focusedPane
         let tab = DocumentTab(document: document)
-        pane.insert(tab)
+        pane.insert(tab, at: index)
         focus(pane)
         return tab
     }
@@ -73,8 +73,9 @@ final class EditorViewController: NSViewController, NSSplitViewDelegate {
         location(of: tab)?.pane.select(tab)
     }
 
+    // Only newly inserted tabs consume a slot in a multi-file drop.
     @discardableResult
-    func open(_ url: URL) async -> Bool {
+    func open(_ url: URL, in pane: DocumentPaneViewController? = nil, at index: Int? = nil) async -> Bool {
         guard let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .isPackageKey]),
               values.isDirectory != true || values.isPackage == true else { return false }
         do {
@@ -85,10 +86,16 @@ final class EditorViewController: NSViewController, NSSplitViewDelegate {
                 document = try await DocumentController.shared.openDocument(withContentsOf: url, display: false).0 as? Document
             }
             guard let document else { return false }
+            // An open panel or file read can finish after its target pane was closed.
+            let destination = pane.flatMap { panes[$0.id] } ?? focusedPane
             // Restoring the sidebar selection must not select a different duplicate.
-            if let focusedTab, focusedTab.document === document { focusedPane.select(focusedTab) }
-            else { open(document) }
-            return true
+            if let selected = destination.selectedTab, selected.document === document {
+                destination.select(selected)
+                return false
+            }
+            let count = destination.tabs.count
+            open(document, in: destination, at: index)
+            return destination.tabs.count > count
         } catch {
             if windowController != nil { enqueueErrorPresentation(error) }
             return false
@@ -136,12 +143,12 @@ final class EditorViewController: NSViewController, NSSplitViewDelegate {
     }
 
     @discardableResult
-    func split(_ pane: DocumentPaneViewController, edge: Edge, animated: Bool = true) -> DocumentPaneViewController {
+    func split(_ pane: DocumentPaneViewController, edge: Edge, duplicatingDocument: Bool = true, animated: Bool = true) -> DocumentPaneViewController {
         finishAnimation()
         let newPane = DocumentPaneViewController()
         newPane.editor = self
         panes[newPane.id] = newPane
-        if let selected = pane.selectedTab {
+        if duplicatingDocument, let selected = pane.selectedTab {
             newPane.insert(DocumentTab(document: selected.document))
         }
         let before = edge == .left || edge == .up
@@ -210,6 +217,25 @@ final class EditorViewController: NSViewController, NSSplitViewDelegate {
             if let index = pane.tabs.firstIndex(where: { $0 === tab }) { return (pane, index) }
         }
         return nil
+    }
+
+    func move(_ tab: DocumentTab, from source: EditorViewController, to destination: DocumentPaneViewController, at index: Int? = nil) {
+        guard let (oldPane, oldIndex) = source.location(of: tab) else { return }
+        if oldPane !== destination { oldPane.remove(tab) }
+        let insertion = index.map { oldPane === destination && oldIndex < $0 ? $0 - 1 : $0 }
+        destination.insert(tab, at: insertion)
+        focus(destination)
+        source.removeEmptyPane(oldPane)
+        if source !== self, source.tabs.isEmpty, source.windowController?.emptyDocument == nil { source.view.window?.close() }
+    }
+
+    func moveToNewWindow(_ tab: DocumentTab, at point: NSPoint? = nil) {
+        let controller = EditorWindowController()
+        controller.loadWindowIfNeeded()
+        controller.editor.move(tab, from: self, to: controller.editor.focusedPane)
+        if let point { controller.window?.setFrameTopLeftPoint(point) }
+        controller.showWindow(nil)
+        controller.window?.makeKeyAndOrderFront(nil)
     }
 
     private func render() {
@@ -348,6 +374,7 @@ final class EditorViewController: NSViewController, NSSplitViewDelegate {
         menu.addItem(.separator())
         item(String(localized: "Split Right")) { pane.select(tab); self.split(pane, edge: .right) }
         item(String(localized: "Split Down")) { pane.select(tab); self.split(pane, edge: .down) }
+        item(String(localized: "Move Tab to New Window")) { self.moveToNewWindow(tab) }
         return menu
     }
 
