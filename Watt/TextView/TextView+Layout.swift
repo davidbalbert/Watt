@@ -158,7 +158,16 @@ extension TextView: @MainActor LayoutManagerDelegate {
     }
 
     func layoutManager(_ layoutManager: LayoutManager, attributedSubropeFor attrSubrope: consuming AttributedSubrope) -> AttributedSubrope {
-        attrSubrope.mergeAttributes(defaultAttributes, mergePolicy: .keepCurrent)
+        // Typing and undo can leave old editor styles in the buffer. Only the
+        // input method's marked text should override the current view's styles.
+        let bounds = attrSubrope.bounds
+        if let marked = selection.markedRange?.clamped(to: bounds), !marked.isEmpty {
+            attrSubrope.base[bounds.lowerBound..<marked.lowerBound].mergeAttributes(defaultAttributes)
+            attrSubrope.base[marked].mergeAttributes(defaultAttributes, mergePolicy: .keepCurrent)
+            attrSubrope.base[marked.upperBound..<bounds.upperBound].mergeAttributes(defaultAttributes)
+        } else {
+            attrSubrope.mergeAttributes(defaultAttributes)
+        }
 
         attrSubrope.transformAttributes(\.token) { attr in
             var attributes = theme[attr.value!.type] ?? AttributedRope.Attributes()

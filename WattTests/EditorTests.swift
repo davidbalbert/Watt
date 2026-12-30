@@ -536,6 +536,257 @@ final class EditorTests: XCTestCase {
         }
     }
 
+    func testChangingSavingModeSkipsDocumentsClosedDuringAnotherSave() async throws {
+        final class DelayedDocument: Document {
+            var duringSave: (() -> Void)?
+
+            override func save(to url: URL, ofType typeName: String, for operation: NSDocument.SaveOperationType,
+                               completionHandler: @escaping (Error?) -> Void) {
+                Task { @MainActor in
+                    duringSave?()
+                    super.save(to: url, ofType: typeName, for: operation, completionHandler: completionHandler)
+                }
+            }
+        }
+
+        let controller = try XCTUnwrap(NSDocumentController.shared as? DocumentController)
+        let defaults = UserDefaults.standard
+        let previousMode = defaults.autosaveMode
+        let previousDelay = controller.autosavingDelay
+        defaults.autosaveMode = .manual
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer {
+            defaults.autosaveMode = previousMode
+            controller.autosavingDelay = previousDelay
+            try? FileManager.default.removeItem(at: directory)
+        }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        for name in ["a.txt", "b.txt"] {
+            let url = directory.appendingPathComponent(name)
+            try "original".write(to: url, atomically: true, encoding: .utf8)
+            let doc = try DelayedDocument(contentsOf: url, ofType: "public.plain-text")
+            controller.addDocument(doc)
+            if case .text(let buffer) = doc.storage { buffer.replaceContents(with: "edited", language: .plainText) }
+            doc.updateChangeCount(.changeDone)
+        }
+        let docs = controller.documents.compactMap { $0 as? DelayedDocument }
+        defer { for doc in docs where controller.documents.contains(doc) { doc.close() } }
+        let first = try XCTUnwrap(docs.first)
+        let second = try XCTUnwrap(docs.last)
+        let firstURL = try XCTUnwrap(first.fileURL)
+        let secondURL = try XCTUnwrap(second.fileURL)
+        first.duringSave = { second.close() }
+        await controller.setAutosaveMode(.inPlace)
+        XCTAssertFalse(controller.documents.contains(second))
+        XCTAssertEqual(try String(contentsOf: firstURL), "edited")
+        XCTAssertEqual(try String(contentsOf: secondURL), "original")
+    }
+
+    func testChangingSavingModeAppliesToAlreadyOpenNamedAndUntitledDocuments() async throws {
+        let defaults = UserDefaults.standard
+        let previousMode = defaults.object(forKey: UserDefaults.Keys.autosaveMode)
+        let controller = try XCTUnwrap(NSDocumentController.shared as? DocumentController)
+        let previousDelay = controller.autosavingDelay
+        defaults.autosaveMode = .manual
+        defer {
+            defaults.set(previousMode, forKey: UserDefaults.Keys.autosaveMode)
+            controller.autosavingDelay = previousDelay
+        }
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("existing.txt")
+        try "original\n".write(to: url, atomically: true, encoding: .utf8)
+        let named = try Document(contentsOf: url, ofType: "public.plain-text")
+        let draft = try Document(type: "public.plain-text")
+        for document in [named, draft] { controller.addDocument(document) }
+        defer {
+            for document in [named, draft] {
+                document.updateChangeCount(.changeCleared)
+                document.close()
+            }
+        }
+        func edit(_ document: Document, to text: String) {
+            if case .text(let buffer) = document.storage { buffer.replaceContents(with: Rope(text), language: .plainText) }
+            document.updateChangeCount(.changeDone)
+        }
+        edit(named, to: "recovered α\n")
+        edit(draft, to: "untitled β\n")
+        try await named.autosave(withImplicitCancellability: false)
+        XCTAssertNil(named.autosavedContentsFileURL)
+        XCTAssertTrue(named.hasUnautosavedChanges)
+
+        await controller.setAutosaveMode(.recovery)
+        XCTAssertEqual(controller.autosavingDelay, 5)
+        let recoveryURL = try XCTUnwrap(named.autosavedContentsFileURL)
+        XCTAssertEqual(try String(contentsOf: url), "original\n")
+        XCTAssertEqual(try String(contentsOf: recoveryURL), "recovered α\n")
+        XCTAssertFalse(named.hasUnautosavedChanges)
+        XCTAssertTrue(named.isDocumentEdited)
+        XCTAssertNotNil(draft.autosavedContentsFileURL)
+
+        // The recovery copy is current, so a normal autosave may be a no-op.
+        // Enabling automatic saving must still bring the original up to date.
+        await controller.setAutosaveMode(.inPlace)
+        XCTAssertEqual(try String(contentsOf: url), "recovered α\n")
+        XCTAssertFalse(named.isDocumentEdited)
+        XCTAssertNil(named.autosavedContentsFileURL)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: recoveryURL.path))
+        XCTAssertNil(draft.fileURL, "Changing policy must not prompt to name an untitled document")
+
+        await controller.setAutosaveMode(.manual)
+        XCTAssertEqual(controller.autosavingDelay, 0)
+        edit(named, to: "manual γ\n")
+        try await named.autosave(withImplicitCancellability: false)
+        XCTAssertEqual(try String(contentsOf: url), "recovered α\n")
+        XCTAssertTrue(named.hasUnautosavedChanges)
+        await controller.setAutosaveMode(.recovery)
+        XCTAssertEqual(try String(contentsOf: url), "recovered α\n")
+        XCTAssertEqual(try String(contentsOf: XCTUnwrap(named.autosavedContentsFileURL)), "manual γ\n")
+        try await named.save(to: url, ofType: "public.plain-text", for: .saveOperation)
+        XCTAssertEqual(try String(contentsOf: url), "manual γ\n")
+        XCTAssertNil(named.autosavedContentsFileURL)
+    }
+
+    func testSettingsControlsReflectActivePolicyAndKeepFontControlsInPlace() throws {
+        let defaults = UserDefaults.standard
+        let keys = [UserDefaults.Keys.autosaveMode, UserDefaults.Keys.savesRecoveryCopies, UserDefaults.Keys.editorFontSize]
+        let previous = keys.map { defaults.object(forKey: $0) }
+        defer { for (key, value) in zip(keys, previous) { defaults.set(value, forKey: key) } }
+        defaults.savesRecoveryCopies = true
+        defaults.autosaveMode = .manual
+        defaults.editorFontSize = 12
+        let controller = SettingsWindowController()
+        let window = try XCTUnwrap(controller.window)
+        defer { window.close() }
+        func descendants(_ view: NSView) -> [NSView] {
+            [view] + view.subviews.flatMap(descendants)
+        }
+        let general = descendants(try XCTUnwrap(window.contentView))
+        let recovery = try XCTUnwrap(general.compactMap { $0 as? NSButton }.first { $0.title == "Save recovery copies" })
+        XCTAssertEqual(recovery.state, .off)
+
+        let appearance = try XCTUnwrap(window.toolbar?.items.last)
+        NSApp.sendAction(try XCTUnwrap(appearance.action), to: appearance.target, from: appearance)
+        let controls = descendants(try XCTUnwrap(window.contentView))
+        let size = try XCTUnwrap(controls.compactMap { $0 as? NSTextField }.first { $0.isEditable })
+        let stepper = try XCTUnwrap(controls.compactMap { $0 as? NSStepper }.first)
+        size.doubleValue = 17.5
+        size.sendAction(size.action, to: size.target)
+        XCTAssertTrue(size.window === window)
+        XCTAssertEqual(stepper.doubleValue, 17.5)
+        stepper.doubleValue = 18.5
+        stepper.sendAction(stepper.action, to: stepper.target)
+        XCTAssertEqual(size.doubleValue, 18.5)
+        XCTAssertEqual(defaults.editorFontSize, 18.5)
+    }
+
+    func testPlainTextUsesCurrentAppearanceAfterEditingAndUndo() throws {
+        let document = try document("")
+        let controller = EditorWindowController()
+        document.addWindowController(controller)
+        let window = try XCTUnwrap(controller.window)
+        defer { window.close() }
+        let tab = try XCTUnwrap(controller.editor.focusedTab)
+        let text = try XCTUnwrap((tab.controller.view as? NSScrollView)?.documentView as? TextView)
+        text.appearance = NSAppearance(named: .darkAqua)
+        text.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
+        text.selection = Selection(atStartOf: text.buffer)
+        text.insertText("Original text", replacementRange: .notFound)
+        let undo = try XCTUnwrap(text.undoManager)
+        undo.beginUndoGrouping()
+        text.insertText("Replacement", replacementRange: NSRange(location: 0, length: 8))
+        undo.endUndoGrouping()
+        text.appearance = NSAppearance(named: .aqua)
+        text.font = .monospacedSystemFont(ofSize: 24, weight: .regular)
+        undo.undoNestedGroup()
+        let rendered = text.layoutManager.nsAttributedString(for: text.buffer.documentRange)
+        XCTAssertEqual(rendered.string, "Original text")
+        XCTAssertEqual(rendered.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor, text.foregroundColor)
+        XCTAssertEqual(rendered.attribute(.font, at: 0, effectiveRange: nil) as? NSFont, text.font)
+
+        text.typingAttributes = .init()
+        let marked = NSAttributedString(string: "x", attributes: [.foregroundColor: NSColor.red])
+        text.setMarkedText(marked, selectedRange: NSRange(location: 1, length: 0),
+                           replacementRange: NSRange(location: 4, length: 0))
+        let composing = text.layoutManager.nsAttributedString(for: text.buffer.documentRange)
+        XCTAssertEqual(composing.attribute(.foregroundColor, at: 4, effectiveRange: nil) as? NSColor, .red)
+        for index in [3, 5] {
+            XCTAssertEqual(composing.attribute(.foregroundColor, at: index, effectiveRange: nil) as? NSColor, text.foregroundColor)
+        }
+    }
+
+    func testAppearanceSettingsUpdateSharedViewsAndNewViewsWithoutEditingDocuments() async throws {
+        let defaults = UserDefaults.standard
+        let keys = [UserDefaults.Keys.editorFontFamily, UserDefaults.Keys.editorFontSize,
+                    UserDefaults.Keys.appearanceMode, UserDefaults.Keys.editorTheme]
+        let previous = keys.map { defaults.object(forKey: $0) }
+        let previousAppearance = NSApp.appearance
+        defer {
+            for (key, value) in zip(keys, previous) { defaults.set(value, forKey: key) }
+            NSApp.appearance = previousAppearance
+        }
+        defaults.appearanceMode = .system
+        defaults.editorTheme = .default
+        let document = try document()
+        defer { document.close() }
+        let first = document.makeDocumentViewController()
+        let second = document.makeDocumentViewController()
+        let firstText = try XCTUnwrap((first.view as? NSScrollView)?.documentView as? TextView)
+        let secondText = try XCTUnwrap((second.view as? NSScrollView)?.documentView as? TextView)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 400),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let views = NSStackView(views: [first.view, second.view])
+        window.contentView = views
+        defer { window.close() }
+        firstText.appearance = NSAppearance(named: .aqua)
+        secondText.appearance = NSAppearance(named: .darkAqua)
+        let light = try Theme(name: "Default (Light)", withExtension: "xccolortheme")
+        let dark = try Theme(name: "Default (Dark)", withExtension: "xccolortheme")
+        XCTAssertEqual(firstText.backgroundColor, light.backgroundColor)
+        XCTAssertEqual(secondText.backgroundColor, dark.backgroundColor)
+
+        // Switching appearance must reload the palette even though the family
+        // remains Default. Switch both ways to catch stale theme caches.
+        firstText.appearance = NSAppearance(named: .darkAqua)
+        secondText.appearance = NSAppearance(named: .aqua)
+        XCTAssertEqual(firstText.backgroundColor, dark.backgroundColor)
+        XCTAssertEqual(secondText.backgroundColor, light.backgroundColor)
+
+        defaults.editorFontFamily = "Menlo"
+        defaults.editorFontSize = 17.5
+        firstText.appearance = nil
+        secondText.appearance = nil
+        defaults.appearanceMode = .dark
+        NSApp.appearance = defaults.appearanceMode.appearance
+        await Task.yield()
+        for textView in [firstText, secondText] {
+            XCTAssertEqual(textView.font.familyName, "Menlo")
+            XCTAssertEqual(textView.font.pointSize, 17.5)
+            XCTAssertEqual(textView.backgroundColor, dark.backgroundColor)
+        }
+        XCTAssertTrue(firstText.buffer === secondText.buffer)
+        XCTAssertFalse(document.isDocumentEdited)
+        let third = document.makeDocumentViewController()
+        let thirdText = try XCTUnwrap((third.view as? NSScrollView)?.documentView as? TextView)
+        XCTAssertEqual(thirdText.font.familyName, "Menlo")
+        XCTAssertEqual(thirdText.font.pointSize, 17.5)
+        XCTAssertEqual(thirdText.backgroundColor, dark.backgroundColor)
+        views.addArrangedSubview(third.view)
+        defaults.appearanceMode = .light
+        NSApp.appearance = defaults.appearanceMode.appearance
+        await Task.yield()
+        XCTAssertEqual(firstText.backgroundColor, light.backgroundColor)
+        XCTAssertEqual(secondText.backgroundColor, light.backgroundColor)
+        XCTAssertEqual(thirdText.backgroundColor, light.backgroundColor)
+        XCTAssertEqual(defaults.editorTheme, .default)
+        XCTAssertFalse(document.isDocumentEdited)
+        defaults.appearanceMode = .system
+        NSApp.appearance = defaults.appearanceMode.appearance
+        XCTAssertNil(NSApp.appearance)
+    }
+
     func testRecoveryAutosavesKeepSameNamedAndUntitledDocumentsSeparate() async throws {
         let defaults = UserDefaults.standard
         let previousMode = defaults.object(forKey: UserDefaults.Keys.autosaveMode)
