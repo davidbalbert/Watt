@@ -193,6 +193,8 @@ final class DocumentTests: XCTestCase {
         let window = NSWindow(contentViewController: browser)
         window.identifier = .init(UUID().uuidString)
         doc.addWindowController(NSWindowController(window: window))
+        let loaded = expectation(for: NSPredicate { _, _ in browser.outlineView.numberOfRows == 1 }, evaluatedWith: nil)
+        wait(for: [loaded], timeout: 5)
         browser.outlineView.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
         guard case let .text(buffer) = doc.storage else {
             return XCTFail("expected a text document")

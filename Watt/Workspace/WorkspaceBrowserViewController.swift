@@ -33,6 +33,7 @@ class WorkspaceBrowserViewController: NSViewController {
 
     private var task: Task<(), Never>?
     private var skipWorkspaceDidChange = false
+    private var loading: Set<Dirent.ID> = []
 
     // We need to update selectedURLs on both selectionDidChange and rowClicked, but not both.
     // In situations where they're both fired, selectionDidChange fires first.
@@ -105,16 +106,25 @@ class WorkspaceBrowserViewController: NSViewController {
         }
 
         dataSource.loadChildren = { [weak self] dirent in
-            if dirent.isLoaded {
+            guard let self, !dirent.isLoaded, loading.insert(dirent.id).inserted else {
                 return nil
             }
 
-            do {
-                try workspace.loadDirectory(url: dirent.url)
-            } catch {
-                self?.enqueueErrorPresentation(error)
+            Task { [weak self] in
+                defer { self?.loading.remove(dirent.id) }
+                do {
+                    try await workspace.loadDirectory(url: dirent.url)
+                    self?.updateView()
+                    // AppKit doesn't autosave expansion while a folder still has no children.
+                    if let self, outlineView.isItemExpanded(dirent.id) {
+                        outlineView.collapseItem(dirent.id)
+                        outlineView.expandItem(dirent.id)
+                    }
+                } catch {
+                    self?.enqueueErrorPresentation(error)
+                }
             }
-            return OutlineViewSnapshot(workspace.children, children: \.children)
+            return nil
         }
 
         outlineView.setDraggingSourceOperationMask([.move, .copy, .generic], forLocal: true)
@@ -211,18 +221,20 @@ class WorkspaceBrowserViewController: NSViewController {
         super.viewDidLoad()
         updateView()
 
-        let workspace = workspace
-        task = Task.detached(priority: .medium) {
-            await workspace.listen()
+        task = Task { [weak self, workspace] in
+            do {
+                try await workspace.listen()
+            } catch {
+                if !Task.isCancelled {
+                    self?.enqueueErrorPresentation(error)
+                }
+            }
         }
     }
 
     override func viewDidAppear() {
         super.viewDidAppear()
-
-        // This triggers the autosave state restoration. Must be set after setting the data source
-        // and applying the first snapshot (with updateView).
-        outlineView.autosaveName = "WorkspaceBrowserOutlineView \(view.window!.identifier!.rawValue)"
+        updateView()
 
         if let workspaceWindowController {
             NotificationCenter.default.addObserver(self, selector: #selector(workspaceDidRestoreOpenDocument(_:)), name: WorkspaceWindowController.didRestoreOpenDocument, object: workspaceWindowController)
@@ -306,6 +318,11 @@ class WorkspaceBrowserViewController: NSViewController {
     func updateView() {
         let snapshot = OutlineViewSnapshot(workspace.children, children: \.children)
         dataSource.apply(snapshot, animatingDifferences: UserDefaults.standard.workspaceBrowserAnimationsEnabled && !dataSource.isEmpty)
+
+        // Restore expansion only after the first directory snapshot is available.
+        if workspace.root.isLoaded, outlineView.autosaveName == nil, let identifier = view.window?.identifier {
+            outlineView.autosaveName = "WorkspaceBrowserOutlineView \(identifier.rawValue)"
+        }
     }
 
     @objc func rowClicked(_ sender: NSOutlineView) {
