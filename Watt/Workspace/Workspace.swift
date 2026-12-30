@@ -49,6 +49,7 @@ class Workspace {
     weak var delegate: WorkspaceDelegate?
 
     private var loaded: Set<URL> = []
+    private var loading: [URL: UUID] = [:]
 
     private var showHiddenFilesObservation: NSKeyValueObservation?
 
@@ -73,8 +74,6 @@ class Workspace {
                 self?.showHidden = UserDefaults.standard.showHiddenFiles
             }
         }
-
-        try loadDirectory(url: root.url)
     }
 
     private func delegateWorkspaceDidChange() {
@@ -243,24 +242,46 @@ class Workspace {
     }
 
     @discardableResult
-    func loadDirectory(url: URL) throws -> [Dirent]? {
+    func loadDirectory(url: URL) async throws -> [Dirent]? {
         // Don't load a directory unless we have somewhere to put it.
         if url != root.url && !loaded.contains(url.deletingLastPathComponent()) {
             return nil
         }
 
-        let urls = try NSFileCoordinator().coordinate(readingItemAt: url) { actualURL in
-            try FileManager.default.contentsOfDirectory(at: actualURL, includingPropertiesForKeys: Dirent.resourceKeys)
+        var directoryID: FileID?
+        try? root.updateDescendant(withURL: url) { directoryID = $0.id }
+        guard let directoryID else { return nil }
+
+        let requestID = UUID()
+        loading[url] = requestID
+        defer {
+            if loading[url] == requestID { loading[url] = nil }
         }
 
-        var children = try urls.map { try Dirent(for: $0) }.sorted()
+        let intent = NSFileAccessIntent.readingIntent(with: url)
+        let result: Result<[Dirent], Error>
+        do {
+            result = .success(try await NSFileCoordinator().coordinate(with: [intent], queue: fileQueue) {
+                let urls = try FileManager.default.contentsOfDirectory(at: intent.url, includingPropertiesForKeys: Dirent.resourceKeys)
+                return try urls.map { try Dirent(for: $0) }.sorted()
+            })
+        } catch {
+            result = .failure(error)
+        }
+
+        // A refresh or a removed/replaced folder makes this result obsolete.
+        var currentID: FileID?
+        try? root.updateDescendant(withURL: url) { currentID = $0.id }
+        guard loading[url] == requestID, currentID == directoryID else { return nil }
+
+        var children = try result.get()
         try updateChildren(of: url, to: &children)
         loaded.insert(url)
 
         return children
     }
 
-    func listen() async {
+    func listen() async throws {
         var continuation: AsyncStream<[LoadRequest]>.Continuation?
         let requestsStream = AsyncStream<[LoadRequest]> { cont in
             let stream = FSEventStream(root.url.path) { _, events in
@@ -290,6 +311,14 @@ class Workspace {
             cont.yield([LoadRequest(tree: root.url)])
             continuation = cont
         }
+        defer { continuation?.finish() }
+
+        // Subscribe before loading so changes during the initial read aren't lost.
+        try Task.checkCancellation()
+        if !root.isLoaded {
+            try await loadDirectory(url: root.url)
+        }
+        delegateWorkspaceDidChange()
 
         guard let continuation else {
             return
@@ -297,13 +326,13 @@ class Workspace {
 
         for await requests in requestsStream {
             for req in requests {
-                if !loaded.contains(req.url) {
+                if !loaded.contains(req.url) && loading[req.url] == nil {
                     continue
                 }
 
                 let children: [Dirent]?
                 do {
-                    children = try loadDirectory(url: req.url)
+                    children = try await loadDirectory(url: req.url)
                 } catch let error as NSError {
                     // Consider the directory hierarchy /foo/bar. If bar is deleted, we get two FSEvents,
                     // One for /foo/bar and one for /foo. Processing /foo/bar will fail because bar doesn't
@@ -322,7 +351,7 @@ class Workspace {
                     var newReqs: [LoadRequest] = []
                     for c in children {
                         // only reload directories where we already have data (which is now stale)
-                        if loaded.contains(c.url) {
+                        if loaded.contains(c.url) || loading[c.url] != nil {
                             newReqs.append(LoadRequest(tree: c.url))
                         }
                     }
@@ -341,7 +370,7 @@ class Workspace {
 
             // copy over grandchildren
             for i in 0..<newChildren.count {
-                if let j = urlToIndex[newChildren[i].url] {
+                if let j = urlToIndex[newChildren[i].url], newChildren[i].id == dirent._children?[j].id {
                     newChildren[i]._children = dirent._children?[j]._children
                 }
             }
