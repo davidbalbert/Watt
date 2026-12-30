@@ -29,6 +29,7 @@ final class OutlineViewDiffableDataSource<Data>: NSObject, NSOutlineViewDataSour
     var removeRowAnimation: NSTableView.AnimationOptions = .slideUp
 
     private(set) var snapshot: OutlineViewSnapshot<Data>
+    private var pendingExpandedItems: Set<Data.Element.ID> = []
 
     internal var dragManager: DragManager
     internal var dropManager: DropManager<OutlineViewDropInfo>
@@ -135,7 +136,11 @@ final class OutlineViewDiffableDataSource<Data>: NSObject, NSOutlineViewDataSour
             return nil
         }
 
-        return (element as! Data.Element).id
+        let id = (element as! Data.Element).id
+        if snapshot[id] == nil {
+            pendingExpandedItems.insert(id)
+        }
+        return id
     }
 
     // MARK: Drag and Drop
@@ -422,5 +427,11 @@ extension OutlineViewDiffableDataSource {
         }
 
         outlineView.endUpdates()
+
+        // Saved descendants may only become available after an asynchronous load.
+        for id in pendingExpandedItems where snapshot[id] != nil {
+            pendingExpandedItems.remove(id)
+            outlineView.expandItem(id)
+        }
     }
 }

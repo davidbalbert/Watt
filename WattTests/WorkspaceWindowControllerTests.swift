@@ -19,6 +19,8 @@ final class WorkspaceWindowControllerTests: XCTestCase {
 
         let window = try XCTUnwrap(controller.window as? Window)
         defer { window.close() }
+        let loaded = expectation(for: NSPredicate { _, _ in folder.workspace.root.isLoaded }, evaluatedWith: nil)
+        wait(for: [loaded], timeout: 5)
         XCTAssertNotNil(window.titlePrefixView)
 
         folder.fileURL = nil
