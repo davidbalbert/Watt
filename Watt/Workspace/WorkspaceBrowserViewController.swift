@@ -8,9 +8,52 @@
 import Cocoa
 
 class WorkspaceBrowserViewController: NSViewController {
+    struct Item: Identifiable, Equatable, Codable {
+        enum ID: Hashable {
+            case dirent(Dirent.ID)
+            case loading(Dirent.ID)
+        }
+
+        let id: ID
+        let dirent: Dirent?
+        let children: [Item]?
+
+        init(_ dirent: Dirent, loading: Set<Dirent.ID>) {
+            id = .dirent(dirent.id)
+            self.dirent = dirent
+            if !dirent.isLoaded, loading.contains(dirent.id) {
+                children = [Item(loading: dirent.id)]
+            } else {
+                children = dirent.children?.map { Item($0, loading: loading) }
+            }
+        }
+
+        init(loading parent: Dirent.ID) {
+            id = .loading(parent)
+            dirent = nil
+            children = nil
+        }
+
+        static func == (lhs: Item, rhs: Item) -> Bool {
+            lhs.id == rhs.id && lhs.dirent == rhs.dirent
+        }
+
+        // Keep saved expansion compatible with the existing Dirent representation.
+        init(from decoder: Decoder) throws {
+            self.init(try Dirent(from: decoder), loading: [])
+        }
+
+        func encode(to encoder: Encoder) throws {
+            guard let dirent else {
+                throw EncodingError.invalidValue(self, .init(codingPath: encoder.codingPath, debugDescription: "Loading rows cannot be saved"))
+            }
+            try dirent.encode(to: encoder)
+        }
+    }
+
     enum Errors: Error, LocalizedError {
         case invalidDirentID
-        case noDirentInWorkspace(Dirent.ID)
+        case noDirentInWorkspace(Item.ID)
 
         var errorDescription: String? {
             switch self {
@@ -29,11 +72,13 @@ class WorkspaceBrowserViewController: NSViewController {
     let workspace: Workspace
 
     @ViewLoading var outlineView: NSOutlineView
-    @ViewLoading var dataSource: OutlineViewDiffableDataSource<[Dirent]>
+    @ViewLoading var dataSource: OutlineViewDiffableDataSource<[Item]>
 
     private var task: Task<(), Never>?
     private var skipWorkspaceDidChange = false
     private var loading: Set<Dirent.ID> = []
+    private var loadingIndicators: Set<Dirent.ID> = []
+    private var loadingIndicatorTasks: [Dirent.ID: Task<(), Never>] = [:]
 
     // We need to update selectedURLs on both selectionDidChange and rowClicked, but not both.
     // In situations where they're both fired, selectionDidChange fires first.
@@ -93,9 +138,24 @@ class WorkspaceBrowserViewController: NSViewController {
 
         let workspace = self.workspace
 
-        let dataSource = OutlineViewDiffableDataSource<[Dirent]>(outlineView, delegate: self) { [weak self] outlineView, column, dirent in
+        let dataSource = OutlineViewDiffableDataSource<[Item]>(outlineView, delegate: self) { [weak self] outlineView, column, item in
             guard let self else {
                 return NSView()
+            }
+
+            guard let dirent = item.dirent else {
+                let spinner = NSProgressIndicator()
+                spinner.style = .spinning
+                spinner.controlSize = .small
+                spinner.startAnimation(nil)
+                let label = NSTextField(labelWithString: String(localized: "Loading…"))
+                label.textColor = .secondaryLabelColor
+                let view = NSStackView(views: [spinner, label])
+                view.spacing = 5
+                view.edgeInsets = NSEdgeInsets(top: 0, left: 2, bottom: 0, right: 2)
+                spinner.widthAnchor.constraint(equalToConstant: 16).isActive = true
+                spinner.heightAnchor.constraint(equalToConstant: 16).isActive = true
+                return view
             }
 
             let view = makeTableCellView(for: column, isEditable: true)
@@ -105,23 +165,30 @@ class WorkspaceBrowserViewController: NSViewController {
             return view
         }
 
-        dataSource.loadChildren = { [weak self] dirent in
-            guard let self, !dirent.isLoaded, loading.insert(dirent.id).inserted else {
+        dataSource.loadChildren = { [weak self] item in
+            guard let self, let dirent = item.dirent, !dirent.isLoaded, loading.insert(dirent.id).inserted else {
                 return nil
             }
 
+            startLoading(dirent.id)
             Task { [weak self] in
-                defer { self?.loading.remove(dirent.id) }
+                var loadError: Error?
                 do {
                     try await workspace.loadDirectory(url: dirent.url)
-                    self?.updateView()
-                    // AppKit doesn't autosave expansion while a folder still has no children.
-                    if let self, outlineView.isItemExpanded(dirent.id) {
-                        outlineView.collapseItem(dirent.id)
-                        outlineView.expandItem(dirent.id)
-                    }
                 } catch {
-                    self?.presentErrorAsSheet(error)
+                    loadError = error
+                }
+                guard let self else { return }
+                stopLoading(dirent.id)
+                // Keep the read marked pending while removing its row, so a failed read isn't retried here.
+                updateView()
+                loading.remove(dirent.id)
+                if let loadError {
+                    presentErrorAsSheet(loadError)
+                } else if self.dataSource[item.id]?.dirent?.isLoaded == true, outlineView.isItemExpanded(item.id) {
+                    // AppKit doesn't autosave expansion while a folder still has no children.
+                    outlineView.collapseItem(item.id)
+                    outlineView.expandItem(item.id)
                 }
             }
             return nil
@@ -130,8 +197,9 @@ class WorkspaceBrowserViewController: NSViewController {
         outlineView.setDraggingSourceOperationMask([.move, .copy, .generic], forLocal: true)
         outlineView.setDraggingSourceOperationMask([.copy, .delete], forLocal: false)
 
-        dataSource.onDrag = { dirent in
-            WorkspacePasteboardWriter(dirent: dirent, delegate: self)
+        dataSource.onDrag = { item in
+            guard let dirent = item.dirent else { return nil }
+            return WorkspacePasteboardWriter(dirent: dirent, delegate: self)
         }
 
         dataSource.onDragEnd(for: URL.self, operation: .delete, searchOptions: [.urlReadingFileURLsOnly: true]) { [weak self] urls, operation in
@@ -149,7 +217,7 @@ class WorkspaceBrowserViewController: NSViewController {
         dataSource.onDrop(of: NSFilePromiseReceiver.self, operation: .copy, source: .remote) { [weak self] filePromiseReceivers, destination, _ in
             Task {
                 do {
-                    let targetDirectoryURL = (destination.parent ?? workspace.root).url
+                    let targetDirectoryURL = (destination.parent?.dirent ?? workspace.root).url
                     try await workspace.receive(filesFrom: filePromiseReceivers, atDestination: targetDirectoryURL)
                 } catch {
                     self?.presentErrorAsSheet(error)
@@ -160,7 +228,7 @@ class WorkspaceBrowserViewController: NSViewController {
         dataSource.onDrop(of: URL.self, operations: [.copy, .generic], source: .remote, searchOptions: [.urlReadingFileURLsOnly: true]) { [weak self] srcURLs, destination, operation in
             Task {
                 do {
-                    let targetDirectoryURL = (destination.parent ?? workspace.root).url
+                    let targetDirectoryURL = (destination.parent?.dirent ?? workspace.root).url
                     let dstURLs = srcURLs.map {
                         targetDirectoryURL.appendingPathComponent($0.lastPathComponent)
                     }
@@ -187,7 +255,7 @@ class WorkspaceBrowserViewController: NSViewController {
             Task {
                 do {
                     let oldURLs = refs.map(\.url)
-                    let targetDirectoryURL = (destination.parent ?? workspace.root).url
+                    let targetDirectoryURL = (destination.parent?.dirent ?? workspace.root).url
                     let newURLs = oldURLs.map {
                         targetDirectoryURL.appending(path: $0.lastPathComponent)
                     }
@@ -202,7 +270,7 @@ class WorkspaceBrowserViewController: NSViewController {
             Task {
                 do {
                     let srcURLs = refs.map(\.url)
-                    let targetDirectoryURL = (destination.parent ?? workspace.root).url
+                    let targetDirectoryURL = (destination.parent?.dirent ?? workspace.root).url
                     let dstURLs = srcURLs.map {
                         targetDirectoryURL.appending(path: $0.lastPathComponent)
                     }
@@ -221,10 +289,15 @@ class WorkspaceBrowserViewController: NSViewController {
         super.viewDidLoad()
         updateView()
 
+        if !workspace.root.isLoaded {
+            startLoading(workspace.root.id)
+        }
         task = Task { [weak self, workspace] in
             do {
                 try await workspace.listen()
             } catch {
+                self?.stopLoading(workspace.root.id)
+                self?.updateView()
                 if !Task.isCancelled {
                     self?.presentErrorAsSheet(error)
                 }
@@ -243,13 +316,16 @@ class WorkspaceBrowserViewController: NSViewController {
 
     deinit {
         task?.cancel()
+        for task in loadingIndicatorTasks.values {
+            task.cancel()
+        }
     }
 
     @objc func workspaceDidRestoreOpenDocument(_ notification: Notification) {
         if let focusedURL = workspaceWindowController?.focusedDocumentViewController?.document?.fileURL {
             let dirent = try? Dirent(for: focusedURL)
             if let id = dirent?.id {
-                let row = outlineView.row(forItem: id)
+                let row = outlineView.row(forItem: Item.ID.dirent(id))
                 if row != -1 {
                     outlineView.selectRowIndexes(IndexSet([row]), byExtendingSelection: false)
                     outlineView.scrollRowToVisible(row)
@@ -315,8 +391,32 @@ class WorkspaceBrowserViewController: NSViewController {
         }
     }
 
+    private func startLoading(_ id: Dirent.ID) {
+        loadingIndicatorTasks[id] = Task { [weak self] in
+            do {
+                try await Task.sleep(for: .milliseconds(200))
+            } catch {
+                return
+            }
+            guard !Task.isCancelled else { return }
+            self?.loadingIndicators.insert(id)
+            self?.updateView()
+        }
+    }
+
+    private func stopLoading(_ id: Dirent.ID) {
+        loadingIndicatorTasks.removeValue(forKey: id)?.cancel()
+        loadingIndicators.remove(id)
+    }
+
     func updateView() {
-        let snapshot = OutlineViewSnapshot(workspace.children, children: \.children)
+        if workspace.root.isLoaded {
+            stopLoading(workspace.root.id)
+        }
+        let items = loadingIndicators.contains(workspace.root.id)
+            ? [Item(loading: workspace.root.id)]
+            : workspace.children.map { Item($0, loading: loadingIndicators) }
+        let snapshot = OutlineViewSnapshot(items, children: \.children)
         dataSource.apply(snapshot, animatingDifferences: UserDefaults.standard.workspaceBrowserAnimationsEnabled && !dataSource.isEmpty)
 
         // Restore expansion only after the first directory snapshot is available.
@@ -337,10 +437,10 @@ class WorkspaceBrowserViewController: NSViewController {
         }
 
         let selectedDirents = outlineView.selectedRowIndexes.compactMap { i -> Dirent? in
-            guard let id = outlineView.item(atRow: i) as? Dirent.ID else {
+            guard let id = outlineView.item(atRow: i) as? Item.ID else {
                 return nil
             }
-            return dataSource[id]
+            return dataSource[id]?.dirent
         }
 
         workspaceWindowController.selectedURLs = selectedDirents.map(\.url)
@@ -399,12 +499,12 @@ class WorkspaceBrowserViewController: NSViewController {
         let messageText: String
         let informativeText: String
         if indexes.count == 1 {
-            guard let i = indexes.first, let id = outlineView.item(atRow: i) as? Dirent.ID else {
+            guard let i = indexes.first, let id = outlineView.item(atRow: i) as? Item.ID else {
                 presentErrorAsSheet(Errors.invalidDirentID)
                 return
             }
 
-            guard let dirent = dataSource[id] else {
+            guard let dirent = dataSource[id]?.dirent else {
                 presentErrorAsSheet(Errors.noDirentInWorkspace(id))
                 return
             }
@@ -429,7 +529,7 @@ class WorkspaceBrowserViewController: NSViewController {
         alert.addButton(withTitle: String(localized: "Cancel"))
 
         // Capture the selected files before waiting for another document activity.
-        let ids = indexes.compactMap { outlineView.item(atRow: $0) as? Dirent.ID }
+        let ids = indexes.compactMap { outlineView.item(atRow: $0) as? Item.ID }
         if ids.count < indexes.count {
             let error = NSError(domain: NSCocoaErrorDomain, code: NSFileNoSuchFileError, userInfo: nil)
             presentErrorAsSheet(error)
@@ -438,7 +538,7 @@ class WorkspaceBrowserViewController: NSViewController {
 
         var urls: [URL] = []
         for id in ids {
-            guard let dirent = dataSource[id] else {
+            guard let dirent = dataSource[id]?.dirent else {
                 presentErrorAsSheet(Errors.noDirentInWorkspace(id))
                 return
             }
@@ -482,11 +582,16 @@ class WorkspaceBrowserViewController: NSViewController {
     }
 
     func dirent(for textField: DirentTextField) -> Dirent? {
-        dataSource[(textField.superview as? NSTableCellView)?.objectValue as! Dirent.ID]
+        dataSource[(textField.superview as? NSTableCellView)?.objectValue as! Item.ID]?.dirent
     }
 }
 
 extension WorkspaceBrowserViewController: NSOutlineViewDelegate {
+    func outlineView(_ outlineView: NSOutlineView, shouldSelectItem item: Any) -> Bool {
+        guard let id = item as? Item.ID else { return false }
+        return dataSource[id]?.dirent != nil
+    }
+
     func outlineViewSelectionDidChange(_ notification: Notification) {
         didUpdateURLs = true
         updateSelectedURLs()
