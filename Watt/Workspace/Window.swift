@@ -42,6 +42,16 @@ class Window: NSWindow {
         return TitlePrefixFrameClass(frameClass) ?? frameClass
     }
 
+    override func makeFirstResponder(_ responder: NSResponder?) -> Bool {
+        let accepted = super.makeFirstResponder(responder)
+        if accepted, let view = responder as? NSView,
+           let editor = (windowController as? EditorWindowController)?.editor,
+           let pane = editor.panes.values.first(where: { view.isDescendant(of: $0.view) }) {
+            editor.focus(pane, makeFirstResponder: false)
+        }
+        return accepted
+    }
+
     override func performClose(_ sender: Any?) {
         Logger.documentLog.debug("Window.performClose")
         super.performClose(sender)
