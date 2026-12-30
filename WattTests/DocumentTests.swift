@@ -299,13 +299,19 @@ final class DocumentTests: XCTestCase {
         let presentedItemOperationQueue = OperationQueue()
         let mainThreadRanWhileReaderWaited = OSAllocatedUnfairLock<Bool?>(initialState: nil)
         var whileReaderWaits: () -> Void = {}
+        private let shouldRunHook = OSAllocatedUnfairLock(initialState: true)
 
         init(url: URL) {
             presentedItemURL = url
         }
 
         func relinquishPresentedItem(toReader reader: @escaping @Sendable ((@Sendable () -> Void)?) -> Void) {
-            whileReaderWaits()
+            if shouldRunHook.withLock({ run in
+                defer { run = false }
+                return run
+            }) {
+                whileReaderWaits()
+            }
             let ran = DispatchSemaphore(value: 0)
             DispatchQueue.main.async { ran.signal() }
             let result = ran.wait(timeout: .now() + 2) == .success
@@ -401,13 +407,7 @@ final class DocumentTests: XCTestCase {
         // synchronously, like a save does. It blocks the main thread until the reload ends.
         let other = SlowPresenter(url: url)
         let activityRan = expectation(description: "synchronous activity ran")
-        let requestedActivity = OSAllocatedUnfairLock(initialState: false)
         other.whileReaderWaits = {
-            guard requestedActivity.withLock({ requested in
-                if requested { return false }
-                requested = true
-                return true
-            }) else { return }
             DispatchQueue.main.async {
                 doc.performActivity(withSynchronousWaiting: true) { done in
                     activityRan.fulfill()
@@ -472,14 +472,8 @@ final class DocumentTests: XCTestCase {
         doc.updateChangeCount(.changeDone)
 
         let other = SlowPresenter(url: url)
-        let requestedSave = OSAllocatedUnfairLock(initialState: false)
         let saved = expectation(description: "waiting synchronous save completed before notice")
         other.whileReaderWaits = {
-            guard requestedSave.withLock({ requested in
-                if requested { return false }
-                requested = true
-                return true
-            }) else { return }
             DispatchQueue.main.async {
                 doc.performActivity(withSynchronousWaiting: true) { done in
                     XCTAssertNil(window.attachedSheet)
@@ -499,6 +493,47 @@ final class DocumentTests: XCTestCase {
         let presented = expectation(for: NSPredicate { _, _ in window.attachedSheet != nil }, evaluatedWith: nil)
         wait(for: [presented], timeout: 10)
         window.endSheet(try XCTUnwrap(window.attachedSheet), returnCode: .alertFirstButtonReturn)
+    }
+
+    @MainActor
+    private func save(_ doc: Document, to url: URL, for operation: NSDocument.SaveOperationType = .saveOperation) {
+        let saved = expectation(description: "save \(operation)")
+        doc.save(to: url, ofType: UTType.plainText.identifier, for: operation) { error in
+            XCTAssertNil(error)
+            saved.fulfill()
+        }
+        wait(for: [saved], timeout: 10)
+    }
+
+    @MainActor
+    private func waitForSheet(on window: NSWindow) throws -> NSWindow {
+        let presented = expectation(for: NSPredicate { _, _ in window.attachedSheet != nil }, evaluatedWith: nil)
+        wait(for: [presented], timeout: 10)
+        return try XCTUnwrap(window.attachedSheet)
+    }
+
+    private func writeExternally(to url: URL, document: Document, coordinated: Bool,
+                                 writer: @escaping @Sendable (URL) throws -> Void) -> XCTestExpectation {
+        let written = expectation(description: "external writer")
+        DispatchQueue.global().async {
+            do {
+                if coordinated {
+                    var error: NSError?
+                    NSFileCoordinator().coordinate(writingItemAt: url, options: [], error: &error) { actualURL in
+                        do { try writer(actualURL) }
+                        catch { XCTFail("External write failed: \(error)") }
+                    }
+                    XCTAssertNil(error)
+                } else {
+                    try writer(url)
+                    document.presentedItemDidChange()
+                }
+            } catch {
+                XCTFail("External write failed: \(error)")
+            }
+            written.fulfill()
+        }
+        return written
     }
 
     @MainActor
@@ -523,33 +558,19 @@ final class DocumentTests: XCTestCase {
                 buffer.replaceSubrange(buffer.documentRange, with: "ours 🐢")
                 doc.updateChangeCount(.changeDone)
                 if state != "unsaved" {
-                    let saved = expectation(description: "initial \(state)")
-                    doc.save(to: url, ofType: type, for: state == "autosaved" ? .autosaveInPlaceOperation : .saveOperation) { error in
-                        XCTAssertNil(error)
-                        saved.fulfill()
-                    }
-                    wait(for: [saved], timeout: 10)
+                    save(doc, to: url, for: state == "autosaved" ? .autosaveInPlaceOperation : .saveOperation)
                     XCTAssertFalse(doc.hasUnautosavedChanges)
                 }
                 XCTAssertEqual(doc.hasChangesSinceExplicitSave, state != "saved")
 
-                let written = expectation(description: "external writer")
-                DispatchQueue.global().async {
+                let written = writeExternally(to: url, document: doc, coordinated: coordinated) { actualURL in
                     if coordinated {
-                        var error: NSError?
-                        NSFileCoordinator().coordinate(writingItemAt: url, options: [], error: &error) { actualURL in
-                            // The backup must exist BEFORE a coordinated writer runs,
-                            // including when autosave made both public dirty flags false.
-                            let versions = NSFileVersion.otherVersionsOfItem(at: actualURL) ?? []
-                            XCTAssertTrue(versions.contains { (try? String(contentsOf: $0.url, encoding: .utf8)) == "ours 🐢" })
-                            try! "theirs, longer".write(to: actualURL, atomically: true, encoding: .utf8)
-                        }
-                        XCTAssertNil(error)
-                    } else {
-                        try! "theirs, longer".write(to: url, atomically: true, encoding: .utf8)
-                        doc.presentedItemDidChange()
+                        // The backup must exist BEFORE a coordinated writer runs,
+                        // including when autosave made both public dirty flags false.
+                        let versions = NSFileVersion.otherVersionsOfItem(at: actualURL) ?? []
+                        XCTAssertTrue(versions.contains { (try? String(contentsOf: $0.url, encoding: .utf8)) == "ours 🐢" })
                     }
-                    written.fulfill()
+                    try "theirs, longer".write(to: actualURL, atomically: true, encoding: .utf8)
                 }
                 let reloaded = expectation(for: NSPredicate { _, _ in String(buffer.text) == "theirs, longer" }, evaluatedWith: nil)
                 wait(for: [written, reloaded], timeout: 15)
@@ -564,8 +585,7 @@ final class DocumentTests: XCTestCase {
                 }
 
                 if state != "saved" {
-                    let presented = expectation(for: NSPredicate { _, _ in front.attachedSheet != nil }, evaluatedWith: nil)
-                    wait(for: [presented], timeout: 5)
+                    let sheet = try waitForSheet(on: front)
                     XCTAssertNil(first.attachedSheet)
                     let accessed = expectation(description: "file access during notice")
                     doc.performAsynchronousFileAccess { done in done(); accessed.fulfill() }
@@ -578,7 +598,7 @@ final class DocumentTests: XCTestCase {
                         finished.fulfill()
                     }
                     XCTAssertFalse(activityFinished)
-                    front.endSheet(try XCTUnwrap(front.attachedSheet), returnCode: .alertSecondButtonReturn)
+                    front.endSheet(sheet, returnCode: .alertSecondButtonReturn)
                     wait(for: [finished], timeout: 5)
                     XCTAssertEqual(String(buffer.text), "ours 🐢")
                     let restored = expectation(for: NSPredicate { _, _ in doc.hasChangesSinceExplicitSave }, evaluatedWith: nil)
@@ -593,12 +613,7 @@ final class DocumentTests: XCTestCase {
                     let redone = expectation(for: NSPredicate { _, _ in doc.hasChangesSinceExplicitSave }, evaluatedWith: nil)
                     wait(for: [redone], timeout: 5)
                     XCTAssertTrue(doc.hasChangesSinceExplicitSave)
-                    let saved = expectation(description: "save restored text")
-                    doc.save(to: url, ofType: type, for: .saveOperation) { error in
-                        XCTAssertNil(error)
-                        saved.fulfill()
-                    }
-                    wait(for: [saved], timeout: 10)
+                    save(doc, to: url)
                     XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "ours 🐢")
                 } else {
                     let finished = expectation(description: "silent reload finished")
@@ -629,9 +644,9 @@ final class DocumentTests: XCTestCase {
         var failingText = "ours"
         var versionError: Error = CocoaError(.fileWriteOutOfSpace)
 
-        override func preserveVersion(of text: Rope, at url: URL) throws {
-            if String(text) == failingText { throw versionError }
-            try super.preserveVersion(of: text, at: url)
+        override func preserveVersion(of text: Rope, at url: URL) -> Error? {
+            if String(text) == failingText { return versionError }
+            return super.preserveVersion(of: text, at: url)
         }
     }
 
@@ -663,9 +678,7 @@ final class DocumentTests: XCTestCase {
                 doc.updateChangeCount(.changeDone)
                 try "theirs".write(to: url, atomically: true, encoding: .utf8)
                 doc.presentedItemDidChange()
-                let presented = expectation(for: NSPredicate { _, _ in window.attachedSheet != nil }, evaluatedWith: nil)
-                wait(for: [presented], timeout: 10)
-                let sheet = try XCTUnwrap(window.attachedSheet)
+                let sheet = try waitForSheet(on: window)
                 let text = labels(in: try XCTUnwrap(sheet.contentView)).joined(separator: "\n")
                 XCTAssertTrue(text.contains(local ? "Your changes couldn’t be backed up to disk." : "The other application’s changes couldn’t be backed up to disk."))
                 XCTAssertEqual(text.contains("\n\nSYSTEM DETAIL"), showsDetails)
@@ -699,35 +712,17 @@ final class DocumentTests: XCTestCase {
             buffer.replaceSubrange(buffer.documentRange, with: "ours")
             doc.updateChangeCount(.changeDone)
             if saved {
-                let saved = expectation(description: "explicit save before failed backup")
-                doc.save(to: url, ofType: UTType.plainText.identifier, for: .saveOperation) { error in
-                    XCTAssertNil(error)
-                    saved.fulfill()
-                }
-                wait(for: [saved], timeout: 10)
+                save(doc, to: url)
             }
-            let written = expectation(description: "writer proceeds after failed backup")
-            DispatchQueue.global().async {
-                if coordinated {
-                    var error: NSError?
-                    NSFileCoordinator().coordinate(writingItemAt: url, options: [], error: &error) { actualURL in
-                        try! "theirs".write(to: actualURL, atomically: true, encoding: .utf8)
-                    }
-                    XCTAssertNil(error)
-                } else {
-                    try! "theirs".write(to: url, atomically: true, encoding: .utf8)
-                    doc.presentedItemDidChange()
-                }
-                written.fulfill()
+            let written = writeExternally(to: url, document: doc, coordinated: coordinated) { actualURL in
+                try "theirs".write(to: actualURL, atomically: true, encoding: .utf8)
             }
             let reloaded = expectation(for: NSPredicate { _, _ in String(buffer.text) == "theirs" }, evaluatedWith: nil)
             wait(for: [written, reloaded], timeout: 10)
             XCTAssertEqual(String(buffer.text), "theirs")
             XCTAssertFalse(doc.hasChangesSinceExplicitSave)
             if !saved {
-                let presented = expectation(for: NSPredicate { _, _ in window.attachedSheet != nil }, evaluatedWith: nil)
-                wait(for: [presented], timeout: 5)
-                window.endSheet(try XCTUnwrap(window.attachedSheet), returnCode: restore ? .alertSecondButtonReturn : .alertFirstButtonReturn)
+                window.endSheet(try waitForSheet(on: window), returnCode: restore ? .alertSecondButtonReturn : .alertFirstButtonReturn)
             }
             let finished = expectation(description: "failed backup notice finished")
             doc.performActivity(withSynchronousWaiting: false) { done in done(); finished.fulfill() }
@@ -746,26 +741,18 @@ final class DocumentTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: url); try? FileManager.default.removeItem(at: copy) }
         let doc = try Document(type: UTType.plainText.identifier)
         defer { doc.close() }
-        func save(_ operation: NSDocument.SaveOperationType, to url: URL) {
-            let saved = expectation(description: "save \(operation)")
-            doc.save(to: url, ofType: UTType.plainText.identifier, for: operation) { error in
-                XCTAssertNil(error)
-                saved.fulfill()
-            }
-            wait(for: [saved], timeout: 10)
-        }
         doc.updateChangeCount(.changeDone)
-        save(.saveOperation, to: url)
+        save(doc, to: url)
         XCTAssertFalse(doc.hasChangesSinceExplicitSave)
         doc.updateChangeCount(.changeDone)
-        save(.autosaveInPlaceOperation, to: url)
+        save(doc, to: url, for: .autosaveInPlaceOperation)
         XCTAssertTrue(doc.hasChangesSinceExplicitSave)
         XCTAssertFalse(doc.isDocumentEdited)
         doc.updateChangeCount(.changeUndone)
         XCTAssertFalse(doc.hasChangesSinceExplicitSave)
         doc.updateChangeCount(.changeRedone)
         XCTAssertTrue(doc.hasChangesSinceExplicitSave)
-        save(.saveAsOperation, to: copy)
+        save(doc, to: copy, for: .saveAsOperation)
         XCTAssertFalse(doc.hasChangesSinceExplicitSave)
         doc.updateChangeCount(.changeUndone)
         XCTAssertTrue(doc.hasChangesSinceExplicitSave)

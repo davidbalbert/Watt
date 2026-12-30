@@ -46,7 +46,6 @@ class Document: BaseDocument {
         var externalBackupError: Error?
     }
 
-    private var isReloadingExternalChange = false
     private var externalChange: ExternalChange?
     private var backupBeforeWriting: (text: Rope, error: Error?)?
 
@@ -149,17 +148,14 @@ class Document: BaseDocument {
             case let (.text(buffer), true):
                 var encoding: String.Encoding = .utf8
                 let string = try String(contentsOf: url, usedEncoding: &encoding)
-                if isReloadingExternalChange {
-                    var change = ExternalChange(text: buffer.text, needsNotice: hasChangesSinceExplicitSave)
+                if var change = externalChange {
                     if buffer.text != Rope(string) {
                         if let backupBeforeWriting, backupBeforeWriting.text == buffer.text {
                             change.backupError = backupBeforeWriting.error
                         } else {
-                            do { try preserveVersion(of: buffer.text, at: url) }
-                            catch { change.backupError = error }
+                            change.backupError = preserveVersion(of: buffer.text, at: url)
                         }
-                        do { try preserveVersion(of: Rope(string), at: url) }
-                        catch { change.externalBackupError = error }
+                        change.externalBackupError = preserveVersion(of: Rope(string), at: url)
                     }
                     externalChange = change
                     backupBeforeWriting = nil
@@ -314,12 +310,9 @@ class Document: BaseDocument {
             continueAsynchronousWorkOnMainThread { [self] in
                 MainActor.assumeIsolated {
                     if let fileURL, case let .text(buffer) = storage {
-                        var error: Error?
-                        do { try preserveVersion(of: buffer.text, at: fileURL) }
-                        catch let backupError { error = backupError }
                         // Preserve even an autosaved buffer before the writer runs.
                         // Its text can no longer be recovered from disk afterward.
-                        backupBeforeWriting = (buffer.text, error)
+                        backupBeforeWriting = (buffer.text, preserveVersion(of: buffer.text, at: fileURL))
                     }
                     writer { fileDone() }
                 }
@@ -327,16 +320,17 @@ class Document: BaseDocument {
         }
     }
 
-    func preserveVersion(of text: Rope, at url: URL) throws {
+    func preserveVersion(of text: Rope, at url: URL) -> Error? {
         let directory = NSFileVersion.temporaryDirectoryURLForNewVersionOfItem(at: url)
         defer { try? FileManager.default.removeItem(at: directory) }
         let contents = directory.appendingPathComponent(url.lastPathComponent)
         do {
             try Data(text).write(to: contents, options: .atomic)
             try NSFileVersion.addOfItem(at: url, withContentsOf: contents, options: .byMoving)
+            return nil
         } catch {
             Logger(type: Document.self).error("Couldn't preserve document version: \(String(reflecting: error as NSError), privacy: .private)")
-            throw error
+            return error
         }
     }
 
@@ -367,16 +361,13 @@ class Document: BaseDocument {
                         externalChange = nil
                         fileDone()
                         activityDone()
-                        if let error {
-                            DispatchQueue.main.async { [self] in
-                                performActivity(withSynchronousWaiting: false) { [self] activityDone in
+                        guard error != nil || change?.needsNotice == true else { return }
+                        DispatchQueue.main.async { [self] in
+                            performActivity(withSynchronousWaiting: false) { [self] activityDone in
+                                if let error {
                                     presentErrorAsSheet(error, completion: activityDone)
-                                }
-                            }
-                        } else if let change, change.needsNotice {
-                            DispatchQueue.main.async { [self] in
-                                performActivity(withSynchronousWaiting: false) { [self] noticeDone in
-                                    presentExternalChangeNotice(change, activityCompletionHandler: noticeDone)
+                                } else if let change {
+                                    presentExternalChangeNotice(change, activityCompletionHandler: activityDone)
                                 }
                             }
                         }
@@ -401,8 +392,9 @@ class Document: BaseDocument {
                                     url.removeCachedResourceValue(forKey: .contentModificationDateKey)
                                     if let date = try url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
                                        let fileModificationDate, date != fileModificationDate {
-                                        isReloadingExternalChange = true
-                                        defer { isReloadingExternalChange = false }
+                                        if case let .text(buffer) = storage {
+                                            externalChange = ExternalChange(text: buffer.text, needsNotice: hasChangesSinceExplicitSave)
+                                        }
                                         try revert(toContentsOf: url, ofType: fileType)
                                     }
 
@@ -430,18 +422,16 @@ class Document: BaseDocument {
         // to bottom vertically. AppKit chooses the arrangement.
         alert.addButton(withTitle: "OK")
         alert.addButton(withTitle: "Restore My Changes")
-        if let error = change.backupError {
+        if let error = change.backupError ?? change.externalBackupError {
             alert.alertStyle = .critical
-            alert.informativeText = "Your changes couldn’t be backed up to disk."
+            alert.informativeText = change.backupError != nil
+                ? "Your changes couldn’t be backed up to disk."
+                : "The other application’s changes couldn’t be backed up to disk."
             if let error = error as? CocoaError, error.code == .fileWriteOutOfSpace {
                 alert.informativeText += "\n\n\(error.localizedDescription)"
             }
-            alert.informativeText += "\n\nYou can still restore your changes now."
-        } else if let error = change.externalBackupError {
-            alert.alertStyle = .critical
-            alert.informativeText = "The other application’s changes couldn’t be backed up to disk."
-            if let error = error as? CocoaError, error.code == .fileWriteOutOfSpace {
-                alert.informativeText += "\n\n\(error.localizedDescription)"
+            if change.backupError != nil {
+                alert.informativeText += "\n\nYou can still restore your changes now."
             }
         } else {
             alert.addButton(withTitle: "Show Versions…")
