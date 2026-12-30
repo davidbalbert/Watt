@@ -220,6 +220,57 @@ class Document: BaseDocument {
         return try Rope(String(contentsOf: url, usedEncoding: &encoding))
     }
 
+    override func revert(toContentsOf url: URL, ofType typeName: String) throws {
+        guard case .text(let buffer) = storage, let manager = undoManager else {
+            try super.revert(toContentsOf: url, ofType: typeName)
+            return
+        }
+
+        // Input-method styling lives in the view, so the buffer already holds
+        // the final candidate without its temporary decorations.
+        let original = buffer.contents
+        let composition = activeTextView?.composition
+        if let view = activeTextView, view.selection.markedRange != nil {
+            composition?.after = SavedSelection(view.selection)
+        }
+        let before = selectionsForRevert(in: buffer)
+        do {
+            // Keep AppKit's file and version bookkeeping, but let it clear
+            // a disposable history instead of the document's real one.
+            undoManager = UndoManager()
+            defer { undoManager = manager }
+            try super.revert(toContentsOf: url, ofType: typeName)
+
+            // Close both groups while detached. On a document's first edit,
+            // AppKit can defer the change count until after an autosave safety
+            // check, which would mark the reverted document edited again.
+            if let composition {
+                activeTextView?.inputContext?.discardMarkedText()
+                record(composition, in: manager)
+            }
+            typingRun = nil
+            // An identical external rewrite must not clear the redo stack.
+            if original.text.utf8.count != buffer.utf8.count || !original.text.utf8.elementsEqual(buffer.utf8) {
+                let start = SavedSelection(Selection(atStartOf: buffer))
+                var after = start
+                after.perView = before.perView.map { .init(view: $0.view, selection: start) }
+                record(TextEdit(range: 0..<buffer.utf8.count, removed: original,
+                                before: before, after: after), in: manager)
+            }
+        }
+        updateChangeCount(.changeCleared)
+    }
+
+    private func selectionsForRevert(in buffer: Buffer) -> SavedSelection {
+        var result = SavedSelection(activeTextView?.selection ?? Selection(atStartOf: buffer))
+        for controller in documentViewControllers where controller.isViewLoaded {
+            if let view = (controller.view as? NSScrollView)?.documentView as? TextView {
+                result.perView.append(.init(view: view, selection: SavedSelection(view.selection)))
+            }
+        }
+        return result
+    }
+
     // When canConcurrentlyReadDocuments(ofType:) returns true, the document is initialized and read
     // on a background thread, and then transfered to the main thread to present UI.
     //
