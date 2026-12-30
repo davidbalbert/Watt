@@ -9,4 +9,5 @@ import Cocoa
 
 class DocumentViewController: NSViewController {
     weak var document: Document?
+    weak var editor: EditorViewController?
 }
