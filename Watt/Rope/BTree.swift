@@ -1595,6 +1595,19 @@ struct BTreeBuilder<Tree>: ~Copyable where Tree: BTree {
             if n.isLeaf {
                 push(leaf: n.leaf, slicedBy: r)
                 skipFixup = true
+            } else if !n.isUnique() {
+                var offset = 0
+                for child in n.children {
+                    if offset >= r.upperBound {
+                        break
+                    }
+                    let range = offset..<(offset + child.count)
+                    offset = range.upperBound
+                    let overlap = range.clamped(to: r)
+                    if !overlap.isEmpty {
+                        helper(child, slicedBy: overlap.offset(by: -range.lowerBound))
+                    }
+                }
             } else {
                 // Consume the node so a unique array can be edited in place.
                 var children = (consume n).children
