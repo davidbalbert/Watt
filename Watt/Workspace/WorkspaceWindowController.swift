@@ -72,21 +72,12 @@ class WorkspaceWindowController: WindowController {
     override func encodeRestorableState(with coder: NSCoder) {
         super.encodeRestorableState(with: coder)
 
-        var workspaceURL: URL?
-        if let workspaceDocument {
-            workspaceDocument.performSynchronousFileAccess {
-                workspaceURL = workspaceDocument.fileURL
-            }
-        }
+        let workspaceURL = workspaceDocument?.synchronousFileURL
         coder.encode(workspaceURL, forKey: DocumentController.RestorationKeys.substituteDocumentURL)
         coder.encode(selectedURLs, forKey: RestorationKeys.selectedURLs)
 
-        if let document {
-            document.performSynchronousFileAccess {
-                if let documentURL = document.fileURL, documentURL != workspaceURL {
-                    coder.encode(documentURL, forKey: RestorationKeys.openDocumentURL)
-                }
-            }
+        if let documentURL = document?.synchronousFileURL, documentURL != workspaceURL {
+            coder.encode(documentURL, forKey: RestorationKeys.openDocumentURL)
         }
     }
 
