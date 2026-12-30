@@ -52,6 +52,7 @@ class TextDocumentViewController: DocumentViewController {
         let defaults = UserDefaults.standard
         let font = defaults.editorFont
         if textView.font != font { textView.font = font }
+        textView.insertionPointStyle = defaults.insertionPointStyle
         let themeName = defaults.editorTheme
         let dark = textView.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
         if appliedTheme != themeName || appliedDarkAppearance != dark {

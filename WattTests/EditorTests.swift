@@ -719,7 +719,8 @@ final class EditorTests: XCTestCase {
     func testAppearanceSettingsUpdateSharedViewsAndNewViewsWithoutEditingDocuments() async throws {
         let defaults = UserDefaults.standard
         let keys = [UserDefaults.Keys.editorFontFamily, UserDefaults.Keys.editorFontSize,
-                    UserDefaults.Keys.appearanceMode, UserDefaults.Keys.editorTheme]
+                    UserDefaults.Keys.appearanceMode, UserDefaults.Keys.editorTheme,
+                    UserDefaults.Keys.insertionPointStyle]
         let previous = keys.map { defaults.object(forKey: $0) }
         let previousAppearance = NSApp.appearance
         defer {
@@ -728,6 +729,7 @@ final class EditorTests: XCTestCase {
         }
         defaults.appearanceMode = .system
         defaults.editorTheme = .default
+        defaults.insertionPointStyle = .system
         let document = try document()
         defer { document.close() }
         let first = document.makeDocumentViewController()
@@ -746,6 +748,8 @@ final class EditorTests: XCTestCase {
         let dark = try Theme(name: "Default (Dark)", withExtension: "xccolortheme")
         XCTAssertEqual(firstText.backgroundColor, light.backgroundColor)
         XCTAssertEqual(secondText.backgroundColor, dark.backgroundColor)
+        XCTAssertEqual(firstText.insertionPointStyle, .system)
+        XCTAssertEqual(secondText.insertionPointStyle, .system)
 
         // Switching appearance must reload the palette even though the family
         // remains Default. Switch both ways to catch stale theme caches.
@@ -756,6 +760,7 @@ final class EditorTests: XCTestCase {
 
         defaults.editorFontFamily = "Menlo"
         defaults.editorFontSize = 17.5
+        defaults.insertionPointStyle = .watt
         firstText.appearance = nil
         secondText.appearance = nil
         defaults.appearanceMode = .dark
@@ -765,6 +770,7 @@ final class EditorTests: XCTestCase {
             XCTAssertEqual(textView.font.familyName, "Menlo")
             XCTAssertEqual(textView.font.pointSize, 17.5)
             XCTAssertEqual(textView.backgroundColor, dark.backgroundColor)
+            XCTAssertEqual(textView.insertionPointStyle, .watt)
         }
         XCTAssertTrue(firstText.buffer === secondText.buffer)
         XCTAssertFalse(document.isDocumentEdited)
@@ -773,18 +779,119 @@ final class EditorTests: XCTestCase {
         XCTAssertEqual(thirdText.font.familyName, "Menlo")
         XCTAssertEqual(thirdText.font.pointSize, 17.5)
         XCTAssertEqual(thirdText.backgroundColor, dark.backgroundColor)
+        XCTAssertEqual(thirdText.insertionPointStyle, .watt)
         views.addArrangedSubview(third.view)
+        defaults.insertionPointStyle = .system
         defaults.appearanceMode = .light
         NSApp.appearance = defaults.appearanceMode.appearance
         await Task.yield()
         XCTAssertEqual(firstText.backgroundColor, light.backgroundColor)
         XCTAssertEqual(secondText.backgroundColor, light.backgroundColor)
         XCTAssertEqual(thirdText.backgroundColor, light.backgroundColor)
+        for textView in [firstText, secondText, thirdText] {
+            XCTAssertEqual(textView.insertionPointStyle, .system)
+        }
         XCTAssertEqual(defaults.editorTheme, .default)
         XCTAssertFalse(document.isDocumentEdited)
         defaults.appearanceMode = .system
         NSApp.appearance = defaults.appearanceMode.appearance
         XCTAssertNil(NSApp.appearance)
+    }
+
+    func testDetachingDuringLiveScrollBalancesTextInputNotifications() throws {
+        let scroll = TextView.scrollableTextView()
+        let view = try XCTUnwrap(scroll.documentView as? TextView)
+        NotificationCenter.default.post(name: NSScrollView.willStartLiveScrollNotification, object: scroll)
+        XCTAssertEqual(view.textInputGeometryChangeDepth, 1)
+        scroll.documentView = nil
+        NotificationCenter.default.post(name: NSScrollView.didEndLiveScrollNotification, object: scroll)
+        scroll.documentView = view
+        XCTAssertEqual(view.textInputGeometryChangeDepth, 0)
+    }
+
+    func testOffscreenCaretStaysHiddenWhenWindowBecomesKey() throws {
+        // Parallel test hosts cannot all own the key window. Drive the same
+        // notifications with a deterministic key state.
+        final class TestWindow: NSWindow {
+            var key = true
+            override var isKeyWindow: Bool { key }
+        }
+        let window = TestWindow(contentRect: NSRect(x: 0, y: 0, width: 500, height: 200), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let scroll = TextView.scrollableTextView()
+        window.contentView = scroll
+        let view = try XCTUnwrap(scroll.documentView as? TextView)
+        view.buffer.replaceContents(with: Rope(String(repeating: "line\n", count: 100)), language: .plainText)
+        window.orderFront(nil)
+        XCTAssertTrue(window.makeFirstResponder(view))
+        window.displayIfNeeded()
+        XCTAssertTrue(view.visibleRect.intersects(view.systemInsertionIndicator.frame))
+        XCTAssertNotEqual(view.systemInsertionIndicator.displayMode, .hidden)
+        window.key = false
+        NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: window)
+        view.selection = Selection(caretAt: view.buffer.endIndex, affinity: .upstream, granularity: .character)
+        window.displayIfNeeded()
+        XCTAssertEqual(view.systemInsertionIndicator.displayMode, .hidden)
+        window.key = true
+        NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: window)
+        window.displayIfNeeded()
+        XCTAssertEqual(view.systemInsertionIndicator.displayMode, .hidden)
+    }
+
+    func testUnmarkingDoesNotStyleCommittedTextOrOtherPanes() throws {
+        let view = TextView(frame: NSRect(x: 0, y: 0, width: 600, height: 300))
+        let other = TextView(frame: view.frame)
+        other.buffer = view.buffer
+        view.setMarkedText("か", selectedRange: NSRange(location: 1, length: 0), replacementRange: .notFound)
+        XCTAssertNil(other.typingAttributes.underlineStyle)
+        view.unmarkText()
+        view.insertText("x", replacementRange: .notFound)
+        let committed = try XCTUnwrap(view.attributedSubstring(forProposedRange: NSRange(location: 0, length: 2), actualRange: nil))
+        XCTAssertEqual(committed.string, "かx")
+        XCTAssertNil(committed.attribute(.underlineStyle, at: 0, effectiveRange: nil))
+        XCTAssertNil(committed.attribute(.underlineStyle, at: 1, effectiveRange: nil))
+
+        view.buffer.replaceContents(with: "", language: .c)
+        view.setMarkedText("123", selectedRange: NSRange(location: 3, length: 0), replacementRange: .notFound)
+        XCTAssertEqual(view.buffer.runs[view.buffer.startIndex].attributes.token?.type, .number)
+        view.selectAll(nil)
+        XCTAssertEqual(view.buffer.runs[view.buffer.startIndex].attributes.token?.type, .number)
+    }
+
+    func testCompositionUsesInsertionPointStyleWithoutStylingCommittedText() throws {
+        let textView = TextView(frame: NSRect(x: 0, y: 0, width: 600, height: 300))
+        textView.buffer.replaceContents(with: "Original text", language: .plainText)
+        textView.moveToEndOfDocument(nil)
+        textView.setMarkedText("かな", selectedRange: NSRange(location: 2, length: 0), replacementRange: .notFound)
+        var marked = try XCTUnwrap(textView.attributedSubstring(forProposedRange: textView.markedRange(), actualRange: nil))
+        XCTAssertEqual(marked.attribute(.underlineStyle, at: 0, effectiveRange: nil) as? Int, NSUnderlineStyle.thick.rawValue)
+        XCTAssertEqual(marked.attribute(.underlineColor, at: 0, effectiveRange: nil) as? NSColor, .textInsertionPointColor)
+        // Only the first run supplies an explicit input-method style.
+        let supplied = NSMutableAttributedString(string: "かな")
+        supplied.addAttributes([.underlineStyle: NSUnderlineStyle.double.rawValue, .underlineColor: NSColor.systemRed], range: NSRange(location: 0, length: 1))
+        textView.setMarkedText(supplied, selectedRange: NSRange(location: 2, length: 0), replacementRange: .notFound)
+        marked = try XCTUnwrap(textView.attributedSubstring(forProposedRange: textView.markedRange(), actualRange: nil))
+        XCTAssertEqual(marked.attribute(.underlineStyle, at: 0, effectiveRange: nil) as? Int, NSUnderlineStyle.double.rawValue)
+        XCTAssertEqual(marked.attribute(.underlineColor, at: 0, effectiveRange: nil) as? NSColor, .systemRed)
+        XCTAssertEqual(marked.attribute(.underlineStyle, at: 1, effectiveRange: nil) as? Int, NSUnderlineStyle.thick.rawValue)
+        XCTAssertEqual(marked.attribute(.underlineColor, at: 1, effectiveRange: nil) as? NSColor, .textInsertionPointColor)
+
+        textView.insertText("é", replacementRange: .notFound)
+        textView.insertText("x", replacementRange: .notFound)
+        let committedRange = NSRange(location: textView.selectedRange().location - 2, length: 2)
+        let committed = try XCTUnwrap(textView.attributedSubstring(forProposedRange: committedRange, actualRange: nil))
+        XCTAssertEqual(committed.string, "éx")
+        XCTAssertNil(committed.attribute(.underlineStyle, at: 0, effectiveRange: nil))
+        XCTAssertNil(committed.attribute(.underlineColor, at: 1, effectiveRange: nil))
+
+        textView.insertionPointStyle = .watt
+        textView.setMarkedText("か", selectedRange: NSRange(location: 1, length: 0), replacementRange: .notFound)
+        marked = try XCTUnwrap(textView.attributedSubstring(forProposedRange: textView.markedRange(), actualRange: nil))
+        XCTAssertEqual(marked.attribute(.backgroundColor, at: 0, effectiveRange: nil) as? NSColor,
+                       textView.theme.markedTextAttributes.backgroundColor)
+        XCTAssertEqual(marked.attribute(.underlineColor, at: 0, effectiveRange: nil) as? NSColor,
+                       textView.theme.markedTextAttributes.underlineColor)
     }
 
     func testRecoveryAutosavesKeepSameNamedAndUntitledDocumentsSeparate() async throws {

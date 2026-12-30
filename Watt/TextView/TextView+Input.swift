@@ -50,25 +50,23 @@ extension TextView: @MainActor NSTextInputClient {
             return
         }
 
-        let attrRope: AttributedRope
-        if let attrStr = string as? NSAttributedString {
-            attrRope = AttributedRope(attrStr, merging: typingAttributes)
-        } else {
-            attrRope = AttributedRope(string as! String, attributes: typingAttributes.merging(markedTextAttributes))
-        }
-
-        replaceSubrange(range, with: attrRope)
+        // Keep input-method decorations out of the shared buffer and undo history.
+        let supplied = string as? NSAttributedString
+        let text = supplied?.string ?? (string as! String)
+        replaceSubrange(range, with: AttributedRope(text, attributes: typingAttributes))
 
         let start = buffer.index(fromOldIndex: range.lowerBound)
         let anchor = buffer.utf16.index(start, offsetBy: selectedRange.lowerBound)
         let head = buffer.utf16.index(anchor, offsetBy: selectedRange.length)
 
         let markedRange: Range<Buffer.Index>?
-        if attrRope.count == 0 {
+        if text.isEmpty {
             markedRange = nil
         } else {
-            let end = buffer.index(start, offsetBy: attrRope.count)
+            let end = buffer.index(start, offsetBy: text.count)
             markedRange = start..<end
+            markedText = supplied.map { AttributedRope($0) }
+            layoutManager.removeLineLayers(touching: start..<end)
         }
 
         if anchor == head {
@@ -79,13 +77,10 @@ extension TextView: @MainActor NSTextInputClient {
     }
 
     func unmarkText() {
-        print("unmarkText")
-
+        guard let range = selection.markedRange else { return }
+        layoutManager.removeLineLayers(touching: range)
         selection = selection.unmarked
-
         needsTextLayout = true
-        needsSelectionLayout = true
-        needsInsertionPointLayout = true
     }
 
     func selectedRange() -> NSRange {
@@ -125,6 +120,23 @@ extension TextView: @MainActor NSTextInputClient {
         // NSTextInputReplacementRangeAttributeName, which are private.
         return [.font, .underlineStyle, .foregroundColor, .backgroundColor, .underlineColor, .markedClauseSegment, .languageIdentifier, .glyphInfo, .textAlternatives, .attachment]
 
+    }
+
+    var documentVisibleRect: NSRect {
+        window?.convertToScreen(convert(clampToTextContainer(visibleRect), to: nil)) ?? .zero
+    }
+
+    var unionRectInVisibleSelectedRange: NSRect {
+        var rect = CGRect.null
+        if selection.isCaret {
+            if let caretRect = layoutManager.caretRect(for: selection.head, affinity: selection.affinity) {
+                rect = caretRect
+            }
+        } else {
+            layoutManager.layoutSelections { rect = rect.union($0) }
+        }
+        guard !rect.isNull else { return .zero }
+        return window?.convertToScreen(convert(convertFromTextContainer(rect), to: nil)) ?? .zero
     }
 
     func firstRect(forCharacterRange range: NSRange, actualRange: NSRangePointer?) -> NSRect {
@@ -179,17 +191,7 @@ extension TextView {
 
     func discardMarkedText() {
         inputContext?.discardMarkedText()
-
-        // Most of the time when an unexpected event comes in when there's marked text,
-        // AppKit will call insert(_:replacementRange:) to replace the marked text with
-        // normal text.
-        //
-        // For mouse events, however, that doesn't seem to happen happen. Ditto for
-        // things the text system doesn't know about, like selectAll(_:), etc. So
-        // here we manually clear the marked text styles.
-        if let markedRange = selection.markedRange {
-            buffer.setAttributes(typingAttributes, in: markedRange)
-        }
+        unmarkText()
     }
 
     func replaceSubrange(_ subrange: Range<Buffer.Index>, with s: AttributedRope) {

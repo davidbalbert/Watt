@@ -80,9 +80,21 @@ class TextView: NSView, @MainActor ClipViewDelegate {
     }()
 
     lazy var typingAttributes: AttributedRope.Attributes = defaultAttributes
+    var markedText: AttributedRope?
+
+    var insertionPointStyle: UserDefaults.InsertionPointStyle = .system {
+        didSet {
+            guard insertionPointStyle != oldValue else { return }
+            needsInsertionPointLayout = true
+            updateInsertionPointTimer()
+        }
+    }
 
     var markedTextAttributes: AttributedRope.Attributes {
-        theme.markedTextAttributes
+        if insertionPointStyle == .system {
+            return AttributedRope.Attributes.underlineStyle(.thick).underlineColor(.textInsertionPointColor)
+        }
+        return theme.markedTextAttributes
     }
 
     var buffer: Buffer {
@@ -98,6 +110,9 @@ class TextView: NSView, @MainActor ClipViewDelegate {
 
     var selection: Selection {
         didSet {
+            if selection.markedRange == nil {
+                markedText = nil
+            }
             setTypingAttributes()
 
             needsSelectionLayout = true
@@ -136,6 +151,19 @@ class TextView: NSView, @MainActor ClipViewDelegate {
     let selectionLayer: CALayer = CALayer()
     let textLayer: CALayer = CALayer()
     let insertionPointLayer: CALayer = CALayer()
+    let systemInsertionIndicator = NSTextInsertionIndicator(frame: .zero)
+    var isFirstResponder = false
+    var textInputGeometryChangeDepth = 0
+    var isLiveScrolling = false {
+        didSet {
+            guard isLiveScrolling != oldValue else { return }
+            if isLiveScrolling {
+                beginTextInputGeometryChange()
+            } else {
+                endTextInputGeometryChange()
+            }
+        }
+    }
 
     var needsTextLayout: Bool = false {
         didSet {
@@ -215,6 +243,12 @@ class TextView: NSView, @MainActor ClipViewDelegate {
         insertionPointLayer.autoresizingMask = [.layerWidthSizable, .layerHeightSizable]
         insertionPointLayer.delegate = self
 
+        systemInsertionIndicator.displayMode = .hidden
+        systemInsertionIndicator.effectsViewInserter = { [weak self] effectsView in
+            guard let self else { return }
+            addSubview(effectsView, positioned: .below, relativeTo: systemInsertionIndicator)
+        }
+
         let trackingArea = NSTrackingArea(rect: .zero, options: [.inVisibleRect, .cursorUpdate, .activeInKeyWindow], owner: self)
         addTrackingArea(trackingArea)
 
@@ -230,13 +264,20 @@ class TextView: NSView, @MainActor ClipViewDelegate {
     }
 
     override func viewDidMoveToSuperview() {
+        // We won't receive the previous scroll view's end notification after detaching.
+        isLiveScrolling = false
         NotificationCenter.default.removeObserver(self, name: NSView.boundsDidChangeNotification, object: nil)
+        NotificationCenter.default.removeObserver(self, name: NSScrollView.willStartLiveScrollNotification, object: nil)
+        NotificationCenter.default.removeObserver(self, name: NSScrollView.didEndLiveScrollNotification, object: nil)
 
         if let scrollView {
             NotificationCenter.default.addObserver(self, selector: #selector(viewDidScroll), name: NSView.boundsDidChangeNotification, object: scrollView.contentView)
+            NotificationCenter.default.addObserver(self, selector: #selector(willStartLiveScroll), name: NSScrollView.willStartLiveScrollNotification, object: scrollView)
+            NotificationCenter.default.addObserver(self, selector: #selector(didEndLiveScroll), name: NSScrollView.didEndLiveScrollNotification, object: scrollView)
         }
 
         scrollManager.viewDidMoveToSuperview()
+        updateInsertionPointTimer()
     }
 
     // This is a custom method on ClipViewDelegate. Normally we'd use
@@ -277,5 +318,6 @@ class TextView: NSView, @MainActor ClipViewDelegate {
             needsSelectionLayout = true
             needsInsertionPointLayout = true
         }
+        updateInsertionPointTimer()
     }
 }
