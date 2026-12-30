@@ -9,18 +9,23 @@ import Cocoa
 
 @main
 class AppDelegate: NSObject, NSApplicationDelegate {
+    private var previouslyDiscardedDrafts: Set<String> = []
+
     func applicationWillFinishLaunching(_ notification: Notification) {
+        previouslyDiscardedDrafts = Document.discardedEditorRestorationIDs
         UserDefaults.standard.register(defaults: [
             UserDefaults.Keys.textInsertionPointBlinkPeriodOn: 500,
             UserDefaults.Keys.textInsertionPointBlinkPeriodOff: 500,
             UserDefaults.Keys.workspaceBrowserAnimationsEnabled: false,
             UserDefaults.Keys.showHiddenFiles: false,
+            UserDefaults.Keys.autosaveMode: UserDefaults.AutosaveMode.inPlace.rawValue,
         ])
 
         NSWindow.allowsAutomaticWindowTabbing = false
         let documentController = DocumentController()
         NotificationCenter.default.addObserver(documentController, selector: #selector(DocumentController.finishRestoringWindows(_:)),
                                                name: NSApplication.didFinishRestoringWindowsNotification, object: NSApp)
+        documentController.autosavingDelay = UserDefaults.standard.autosaveMode == .manual ? 0 : 5
     }
 
     func applicationDidFinishLaunching(_ aNotification: Notification) {
@@ -60,6 +65,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ aNotification: Notification) {
+        // A crash can replay the previous launch's snapshots. Retire their
+        // discard records only after a clean quit has replaced that state.
+        Document.discardedEditorRestorationIDs.subtract(previouslyDiscardedDrafts)
     }
 
     func applicationSupportsSecureRestorableState(_ app: NSApplication) -> Bool {
