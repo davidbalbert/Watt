@@ -202,26 +202,44 @@ extension TextView: @MainActor LayoutManagerDelegate {
 
     func layoutManager(_ layoutManager: LayoutManager, buffer: Buffer, contentsDidChangeFrom old: Rope, to new: Rope, withDelta delta: BTreeDelta<Rope>) {
         // Rebase every view's selection, including views that didn't cause the edit.
-        // Deleted positions collapse to the end of the replacement.
-        func index(afterEditing index: Buffer.Index) -> Buffer.Index {
+        // A range's upper bound stays before inserted text, including in marked text.
+        func position(afterEditing index: Buffer.Index, afterInsertion: Bool) -> Int {
             var offset = 0
+            var lastCopyEnd = 0
             for element in delta.elements {
                 switch element {
                 case let .copy(start, end):
-                    if index.position < end {
-                        let position = offset + max(0, index.position - start)
-                        return new.index(roundingDown: new.utf8.index(at: position))
+                    if !afterInsertion && index.position < start {
+                        return lastCopyEnd
+                    }
+                    if index.position < end || (!afterInsertion && index.position == end) {
+                        return offset + max(0, index.position - start)
                     }
                     offset += end - start
+                    lastCopyEnd = offset
                 case let .insert(node):
                     offset += node.count
                 }
             }
-            return new.endIndex
+            // At the end of a replacement, keep the endpoint after the replacement.
+            return !afterInsertion && index.position < delta.baseCount ? lastCopyEnd : offset
         }
 
-        let range = index(afterEditing: selection.lowerBound)..<index(afterEditing: selection.upperBound)
-        let markedRange = selection.markedRange.map { index(afterEditing: $0.lowerBound)..<index(afterEditing: $0.upperBound) }
+        func rebase(_ range: Range<Buffer.Index>) -> Range<Buffer.Index> {
+            let start = position(afterEditing: range.lowerBound, afterInsertion: true)
+            let lower = new.index(roundingDown: new.utf8.index(at: start))
+            guard !range.isEmpty else { return lower..<lower }
+
+            let end = position(afterEditing: range.upperBound, afterInsertion: false)
+            guard end > start else { return lower..<lower }
+
+            // An inserted combining mark can become part of the last selected character.
+            let upper = new.index(roundingDown: new.utf8.index(at: end))
+            return lower..<(upper.position == end ? upper : new.index(after: upper))
+        }
+
+        let range = rebase(selection.range)
+        let markedRange = selection.markedRange.map(rebase)
         let affinity: Affinity = range.isEmpty && range.lowerBound == new.endIndex ? .upstream : selection.affinity
         selection = Selection(range: range, affinity: affinity, granularity: selection.granularity, xOffset: nil, markedRange: markedRange)
         lineNumberView.lineCount = new.lines.count
