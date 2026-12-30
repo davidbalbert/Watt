@@ -6,6 +6,7 @@
 //
 
 import Cocoa
+import DocumentKit
 import os
 
 class WorkspaceFolderDocument: BaseDocument {
@@ -29,8 +30,8 @@ class WorkspaceFolderDocument: BaseDocument {
         }
     }
 
-    override func write(to url: URL, ofType typeName: String) throws {
-        // no-op
+    override nonisolated func write(to url: URL, ofType typeName: String, using fileAccess: borrowing FileAccess<DocumentKit.Document>) throws {
+        precondition(fileAccess.document === self)
     }
 
     override func shouldCloseWindowController(_ windowController: NSWindowController, delegate: Any?, shouldClose shouldCloseSelector: Selector?, contextInfo: UnsafeMutableRawPointer?) {

@@ -4,6 +4,8 @@
 //
 
 import XCTest
+import DocumentKit
+@testable import class Watt.Document
 import UniformTypeIdentifiers
 import os
 @testable import Watt
@@ -56,6 +58,95 @@ final class DocumentTests: XCTestCase {
     }
 
     @MainActor
+    func testFileAccessReleasesBeforeReturningResult() async throws {
+        let doc = try Document(type: UTType.plainText.identifier)
+        defer { doc.close() }
+        await doc.withRequest { request in
+            let type: String? = await request.performAsynchronousFileAccess { fileAccess, finish in
+                let type = fileAccess.fileType
+                finish(fileAccess, type)
+            }
+            XCTAssertEqual(type, UTType.plainText.identifier)
+            let next = request.performSynchronousFileAccess { $0.fileType }
+            XCTAssertEqual(next, type)
+        }
+    }
+
+    @MainActor
+    func testQueuedConfirmationCancelsIfWindowChangesDocuments() throws {
+        let doc = try Document(type: UTType.plainText.identifier)
+        defer { doc.close() }
+        let controller = NSWindowController(window: NSWindow())
+        let window = try XCTUnwrap(controller.window)
+        doc.addWindowController(controller)
+        var release: (() -> Void)!
+        (doc as NSDocument).performActivity(withSynchronousWaiting: true) { release = $0 }
+        let cancelled = expectation(description: "stale confirmation cancelled")
+        doc.withRequest { request in
+            request.performActivity(withSynchronousWaiting: false) { activity, finish in
+                Alert().beginSheetModal(for: window, using: activity) { activity, response in
+                    XCTAssertEqual(response, .cancel)
+                    finish(activity)
+                    cancelled.fulfill()
+                }
+            }
+        }
+        controller.document = nil
+        release()
+        wait(for: [cancelled], timeout: 5)
+        XCTAssertNil(window.attachedSheet)
+    }
+
+    @MainActor
+    func testCriticalAlertInterruptsManagedSheetWithoutReleasingActivity() throws {
+        let doc = try Document(type: UTType.plainText.identifier)
+        defer { doc.close() }
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 450, height: 300), styleMask: [.titled], backing: .buffered, defer: false)
+        doc.addWindowController(NSWindowController(window: window))
+        window.center()
+        window.makeKeyAndOrderFront(nil)
+        let ordinary = Alert()
+        ordinary.messageText = "Delete the selected file?"
+        ordinary.addButton(withTitle: "Delete")
+        ordinary.addButton(withTitle: "Cancel")
+        let critical = Alert()
+        critical.alertStyle = .critical
+        critical.messageText = "The disk is full."
+        critical.informativeText = "Free up space before saving your changes."
+        func present(_ alert: Alert) -> XCTestExpectation {
+            let finished = expectation(description: alert.messageText)
+            Task { @MainActor in
+                let response = await doc.withRequest { request in
+                    await alert.beginSheetModal(for: window, using: &request)
+                }
+                XCTAssertEqual(response, .alertFirstButtonReturn)
+                finished.fulfill()
+            }
+            return finished
+        }
+
+        let first = present(ordinary)
+        let shown = expectation(for: NSPredicate { _, _ in window.attachedSheet === ordinary.window }, evaluatedWith: nil)
+        wait(for: [shown], timeout: 5)
+        var advanced = false
+        let next = expectation(description: "next activity")
+        (doc as NSDocument).performActivity(withSynchronousWaiting: false) { done in
+            advanced = true
+            done()
+            next.fulfill()
+        }
+        let second = present(critical)
+        let interrupted = expectation(for: NSPredicate { _, _ in critical.window.isVisible && ordinary.window.isVisible }, evaluatedWith: nil)
+        wait(for: [interrupted], timeout: 5)
+        window.endSheet(critical.window, returnCode: .alertFirstButtonReturn)
+        wait(for: [second], timeout: 5)
+        XCTAssertFalse(advanced)
+        XCTAssertTrue(window.attachedSheet === ordinary.window)
+        window.endSheet(ordinary.window, returnCode: .alertFirstButtonReturn)
+        wait(for: [first, next], timeout: 5)
+    }
+
+    @MainActor
     func testCustomErrorSheetWaitsForActivitiesAndHoldsActivityUntilDismissed() throws {
         let doc = try Document(type: UTType.plainText.identifier)
         defer { doc.close() }
@@ -66,7 +157,7 @@ final class DocumentTests: XCTestCase {
 
         var finishPreviousActivity: (() -> Void)!
         let previousActivity = expectation(description: "previous activity started")
-        doc.performActivity(withSynchronousWaiting: false) {
+        (doc as NSDocument).performActivity(withSynchronousWaiting: false) {
             finishPreviousActivity = $0
             previousActivity.fulfill()
         }
@@ -75,7 +166,7 @@ final class DocumentTests: XCTestCase {
 
         var nextActivityRan = false
         let nextActivity = expectation(description: "next activity")
-        doc.performActivity(withSynchronousWaiting: false) { done in
+        (doc as NSDocument).performActivity(withSynchronousWaiting: false) { done in
             nextActivityRan = true
             done()
             nextActivity.fulfill()
@@ -118,13 +209,13 @@ final class DocumentTests: XCTestCase {
 
         var nextActivityRan = false
         let nextActivity = expectation(description: "next activity")
-        doc.performActivity(withSynchronousWaiting: false) { done in
+        (doc as NSDocument).performActivity(withSynchronousWaiting: false) { done in
             nextActivityRan = true
             done()
             nextActivity.fulfill()
         }
         let fileAccess = expectation(description: "file access released while sheet is open")
-        doc.performAsynchronousFileAccess { done in
+        (doc as NSDocument).performAsynchronousFileAccess { done in
             done()
             fileAccess.fulfill()
         }
@@ -149,6 +240,25 @@ final class DocumentTests: XCTestCase {
         nonisolated let unblocked = XCTestExpectation(description: "unblocked user interaction")
         nonisolated let resume = DispatchSemaphore(value: 0)
         nonisolated let shouldPause = OSAllocatedUnfairLock(initialState: true)
+        nonisolated let saveSteps = OSAllocatedUnfairLock(initialState: [String]())
+
+        override nonisolated func writeSafely(to url: URL, ofType type: String, for operation: SaveOperationType, using fileAccess: borrowing FileAccess<DocumentKit.Document>) throws {
+            XCTAssertTrue(fileAccess.document === self)
+            saveSteps.withLock { $0.append("writeSafely") }
+            try super.writeSafely(to: url, ofType: type, for: operation, using: fileAccess)
+        }
+
+        override nonisolated func write(to url: URL, ofType type: String, for operation: SaveOperationType, originalContentsURL original: URL?, using fileAccess: borrowing FileAccess<DocumentKit.Document>) throws {
+            XCTAssertTrue(fileAccess.document === self)
+            saveSteps.withLock { $0.append("write") }
+            try super.write(to: url, ofType: type, for: operation, originalContentsURL: original, using: fileAccess)
+        }
+
+        override func updateChangeCount(withToken token: Any, for operation: SaveOperationType, using fileAccess: borrowing FileAccess<DocumentKit.Document>) {
+            XCTAssertTrue(fileAccess.document === self)
+            saveSteps.withLock { $0.append("updateChangeCount") }
+            super.updateChangeCount(withToken: token, for: operation, using: fileAccess)
+        }
 
         override nonisolated func unblockUserInteraction() {
             super.unblockUserInteraction()
@@ -166,12 +276,13 @@ final class DocumentTests: XCTestCase {
     }
 
     class FailingFirstSaveDocument: PausingDocument {
-        override nonisolated func write(to url: URL, ofType typeName: String) throws {
+        override nonisolated func write(to url: URL, ofType typeName: String, using fileAccess: borrowing FileAccess<DocumentKit.Document>) throws {
+            precondition(fileAccess.document === self)
             if shouldPause.withLock({ $0 }) {
                 unblockUserInteraction()
                 throw CocoaError(.fileWriteUnknown)
             }
-            try super.write(to: url, ofType: typeName)
+            try super.write(to: url, ofType: typeName, using: fileAccess)
         }
 
         override func willPresentError(_ error: Error) -> Error {
@@ -220,7 +331,7 @@ final class DocumentTests: XCTestCase {
         window.endSheet(deleteSheet, returnCode: .alertSecondButtonReturn)
 
         let ready = expectation(description: "both activities finished")
-        doc.performActivity(withSynchronousWaiting: false) { done in
+        (doc as NSDocument).performActivity(withSynchronousWaiting: false) { done in
             done()
             ready.fulfill()
         }
@@ -277,6 +388,7 @@ final class DocumentTests: XCTestCase {
         after.insert("y", at: after.index(after.startIndex, offsetBy: 50_000))
 
         wait(for: [saved], timeout: 10)
+        XCTAssertEqual(doc.saveSteps.withLock { $0 }, ["writeSafely", "write", "updateChangeCount"])
         XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), before)
         XCTAssertTrue(doc.isDocumentEdited)
 
@@ -357,7 +469,7 @@ final class DocumentTests: XCTestCase {
         let activityRan = expectation(description: "synchronous activity ran")
         other.whileReaderWaits = {
             DispatchQueue.main.async {
-                doc.performActivity(withSynchronousWaiting: true) { done in
+                (doc as NSDocument).performActivity(withSynchronousWaiting: true) { done in
                     XCTAssertNil(window.attachedSheet)
                     done()
                     activityRan.fulfill()
@@ -397,7 +509,7 @@ final class DocumentTests: XCTestCase {
         let activityRan = expectation(description: "synchronous activity ran")
         other.whileReaderWaits = {
             DispatchQueue.main.async {
-                doc.performActivity(withSynchronousWaiting: true) { done in
+                (doc as NSDocument).performActivity(withSynchronousWaiting: true) { done in
                     activityRan.fulfill()
                     done()
                 }

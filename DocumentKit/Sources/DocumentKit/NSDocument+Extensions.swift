@@ -1,4 +1,4 @@
-import Cocoa
+import AppKit
 
 private final class ErrorPresentation {
     let finish: @MainActor (Bool) -> Void

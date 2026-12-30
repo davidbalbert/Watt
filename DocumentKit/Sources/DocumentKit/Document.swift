@@ -273,14 +273,6 @@ open class Document: BridgeDocument {
   }
 }
 
-private final class ErrorPresentation {
-  let finish: @MainActor (Bool) -> Void
-  init(_ finish: @escaping @MainActor (Bool) -> Void) { self.finish = finish }
-  @MainActor @objc static func presented(_ recovered: Bool, contextInfo: UnsafeMutableRawPointer) {
-    Unmanaged<ErrorPresentation>.fromOpaque(contextInfo).takeRetainedValue().finish(recovered)
-  }
-}
-
 extension Activity {
   @MainActor public consuming func presentError(
     _ error: Error, modalFor window: NSWindow,
@@ -289,15 +281,11 @@ extension Activity {
     precondition(document.owns(window), "The window must belong to the activity's document")
     let completion = withoutActuallyDeiniting(completionHandler, do: Once.init)
     let sheet = Sheet(window)
-    let presentation = ErrorPresentation { [document] recovered in
+    let previous = window.attachedSheet
+    document.presentError(error, modalFor: window) { [document] recovered in
       (document as? Document)?.presentation = nil
       sheet.dismiss { completion.take()(Self(document), recovered) }
     }
-    let previous = window.attachedSheet
-    document.presentError(
-      error, modalFor: window, delegate: ErrorPresentation.self,
-      didPresent: #selector(ErrorPresentation.presented(_:contextInfo:)),
-      contextInfo: Unmanaged.passRetained(presentation).toOpaque())
     if previous == nil, let attached = window.attachedSheet {
       sheet.attached = attached
       (document as? Document)?.presentation = sheet
