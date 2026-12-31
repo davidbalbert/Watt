@@ -64,6 +64,12 @@ class WorkspaceBrowserViewController: NSViewController {
 
         let outlineView = NSOutlineView()
         outlineView.headerView = nil
+        outlineView.style = .inset
+        // In dark mode the title bar is lighter than the window background.
+        outlineView.backgroundColor = NSColor(name: nil) { appearance in
+            appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+                ? .underPageBackgroundColor : .windowBackgroundColor
+        }
 
         let column = NSTableColumn(identifier: .init("Name"))
         column.title = "Name"
@@ -78,16 +84,26 @@ class WorkspaceBrowserViewController: NSViewController {
         let scrollView = NSScrollView()
         scrollView.translatesAutoresizingMaskIntoConstraints = false
         scrollView.hasVerticalScroller = true
-        scrollView.drawsBackground = false
+        scrollView.backgroundColor = outlineView.backgroundColor
         scrollView.documentView = outlineView
 
         view.addSubview(scrollView)
+
+        // AppKit's sidebar has no visible divider against a white editor.
+        let separator = NSBox()
+        separator.boxType = .separator
+        separator.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(separator)
 
         view.addConstraints([
             scrollView.topAnchor.constraint(equalTo: view.topAnchor),
             scrollView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
             scrollView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            scrollView.trailingAnchor.constraint(equalTo: view.trailingAnchor)
+            scrollView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            separator.topAnchor.constraint(equalTo: view.topAnchor),
+            separator.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            separator.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            separator.widthAnchor.constraint(equalToConstant: 1)
         ])
 
         let workspace = self.workspace
